@@ -10,10 +10,10 @@ import (
 )
 
 func handler(ctx context.Context, req events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error) {
-	slog.Info("ws event: route=%s connId=%s query=%v",
-		req.RequestContext.RouteKey,
-		req.RequestContext.ConnectionID,
-		req.QueryStringParameters,
+	slog.Info("ws event",
+		"route", req.RequestContext.RouteKey,
+		"connId", req.RequestContext.ConnectionID,
+		"query", req.QueryStringParameters,
 	)
 
 	switch req.RequestContext.RouteKey {
