@@ -24,6 +24,7 @@ type stubService struct {
 	createThreadFn func(ctx context.Context, userID, title string) (db.Thread, error)
 	listThreadsFn  func(ctx context.Context, userID string) ([]db.Thread, error)
 	joinThreadFn   func(ctx context.Context, userID, inviteToken string) (db.Thread, error)
+	listMessagesFn func(ctx context.Context, threadID, userID string) ([]threadssvc.Message, error)
 }
 
 func (s *stubService) CreateThread(ctx context.Context, userID, title string) (db.Thread, error) {
@@ -36,6 +37,10 @@ func (s *stubService) ListThreads(ctx context.Context, userID string) ([]db.Thre
 
 func (s *stubService) JoinThread(ctx context.Context, userID, inviteToken string) (db.Thread, error) {
 	return s.joinThreadFn(ctx, userID, inviteToken)
+}
+
+func (s *stubService) ListMessages(ctx context.Context, threadID, userID string) ([]threadssvc.Message, error) {
+	return s.listMessagesFn(ctx, threadID, userID)
 }
 
 func withUser(req *http.Request, userID string) *http.Request {
@@ -470,5 +475,157 @@ func TestJoinThreadIntegration(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown token status = %d, want %d", rec.Code, http.StatusNotFound)
+	}
+}
+
+func TestListMessages(t *testing.T) {
+	const (
+		userID   = "a035565a-896f-4fdf-9b5a-185e78fb0128"
+		threadID = "b035565a-896f-4fdf-9b5a-185e78fb0128"
+	)
+
+	t.Run("returns messages for participant", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		svc := &stubService{
+			listMessagesFn: func(_ context.Context, tid, uid string) ([]threadssvc.Message, error) {
+				if tid != threadID || uid != userID {
+					t.Fatalf("got (%q, %q)", tid, uid)
+				}
+				return []threadssvc.Message{
+					{ID: "m-1", ThreadID: tid, SenderID: uid, SenderUsername: "alice", Content: "hello", CreatedAt: now},
+				}, nil
+			},
+		}
+
+		req := withUser(httptest.NewRequest(http.MethodGet, "/"+threadID+"/messages", nil), userID)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+		}
+		var got struct {
+			Messages []threadssvc.Message `json:"messages"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Messages) != 1 || got.Messages[0].SenderUsername != "alice" || got.Messages[0].Content != "hello" {
+			t.Fatalf("unexpected messages: %+v", got.Messages)
+		}
+	})
+
+	t.Run("non-participant returns 403", func(t *testing.T) {
+		svc := &stubService{
+			listMessagesFn: func(context.Context, string, string) ([]threadssvc.Message, error) {
+				return nil, threadssvc.ErrForbidden
+			},
+		}
+		req := withUser(httptest.NewRequest(http.MethodGet, "/"+threadID+"/messages", nil), userID)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusForbidden)
+		}
+	})
+
+	t.Run("invalid thread UUID returns 400", func(t *testing.T) {
+		req := withUser(httptest.NewRequest(http.MethodGet, "/not-a-uuid/messages", nil), userID)
+		rec := httptest.NewRecorder()
+		NewMux(&stubService{}).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+		}
+	})
+
+	t.Run("missing user returns 401", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		NewMux(&stubService{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+threadID+"/messages", nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+		}
+	})
+}
+
+func TestListMessagesIntegration(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+
+	cfg := internal.Config{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
+	pool, err := postgres.NewPool(t.Context(), &cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	queries := db.New(pool)
+	suffix := time.Now().UnixNano()
+	alice, err := queries.UpsertUser(t.Context(), fmt.Sprintf("listmsg_alice_%d", suffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsider, err := queries.UpsertUser(t.Context(), fmt.Sprintf("listmsg_outsider_%d", suffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM users WHERE id IN ($1, $2)", alice.ID, outsider.ID)
+	})
+
+	store := threadssvc.NewPostgresStore(pool, queries)
+	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster())
+	thread, err := svc.CreateThread(t.Context(), alice.ID, "Msg Thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM threads WHERE id = $1", thread.ID)
+	})
+
+	if _, err := pool.Exec(t.Context(),
+		"INSERT INTO messages (thread_id, sender_id, content, created_at) VALUES ($1, $2, 'first', NOW() - INTERVAL '2 seconds'), ($1, $2, 'second', NOW() - INTERVAL '1 second')",
+		thread.ID, alice.ID,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := handlers.Assemble(handlers.RouteGroup{
+		Prefix:  "/threads",
+		Handler: handlers.Chain(handlers.DevUserMiddleware, handlers.RequireUser)(NewMux(svc)),
+	})
+
+	// Non-participant gets 403.
+	reqForbidden := httptest.NewRequest(http.MethodGet, "/threads/"+thread.ID+"/messages", nil)
+	reqForbidden.Header.Set("X-Dev-User-Id", outsider.ID)
+	recForbidden := httptest.NewRecorder()
+	mux.ServeHTTP(recForbidden, reqForbidden)
+	if recForbidden.Code != http.StatusForbidden {
+		t.Fatalf("outsider status = %d, want %d", recForbidden.Code, http.StatusForbidden)
+	}
+
+	// Participant gets messages in chronological order with senderUsername.
+	req := httptest.NewRequest(http.MethodGet, "/threads/"+thread.ID+"/messages", nil)
+	req.Header.Set("X-Dev-User-Id", alice.ID)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	var got struct {
+		Messages []threadssvc.Message `json:"messages"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Messages) != 2 || got.Messages[0].Content != "first" || got.Messages[1].Content != "second" {
+		t.Fatalf("unexpected messages: %+v", got.Messages)
+	}
+	if got.Messages[0].SenderUsername != alice.Username {
+		t.Fatalf("senderUsername = %q, want %q", got.Messages[0].SenderUsername, alice.Username)
 	}
 }

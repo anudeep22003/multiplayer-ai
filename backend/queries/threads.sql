@@ -19,3 +19,10 @@ ORDER BY t.updated_at DESC, t.id DESC;
 SELECT id, title, invite_token, created_by, created_at, updated_at
 FROM threads
 WHERE invite_token = $1;
+
+-- name: IsThreadParticipant :one
+SELECT EXISTS (
+    SELECT 1
+    FROM thread_participants
+    WHERE thread_id = $1 AND user_id = $2
+) AS is_participant;

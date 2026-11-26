@@ -6,11 +6,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/anudeep22003/multiplayer-ai/internal/db"
 	"github.com/anudeep22003/multiplayer-ai/internal/handlers"
 	threadssvc "github.com/anudeep22003/multiplayer-ai/internal/threads"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Service is the narrow domain interface consumed by the threads HTTP handlers.
@@ -18,6 +20,7 @@ type Service interface {
 	CreateThread(ctx context.Context, userID, title string) (db.Thread, error)
 	ListThreads(ctx context.Context, userID string) ([]db.Thread, error)
 	JoinThread(ctx context.Context, userID, inviteToken string) (db.Thread, error)
+	ListMessages(ctx context.Context, threadID, userID string) ([]threadssvc.Message, error)
 }
 
 type handler struct {
@@ -52,8 +55,48 @@ func NewMux(svc Service) *http.ServeMux {
 	mux.HandleFunc("POST /{$}", h.createThread)
 	mux.HandleFunc("GET /{$}", h.listThreads)
 	mux.HandleFunc("POST /join", h.joinThread)
+	mux.HandleFunc("GET /{id}/messages", h.listMessages)
 
 	return mux
+}
+
+func (h *handler) listMessages(w http.ResponseWriter, r *http.Request) {
+	userID, ok := handlers.UserIDFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	threadID := r.PathValue("id")
+	if !isValidUUID(threadID) {
+		http.Error(w, "invalid thread id", http.StatusBadRequest)
+		return
+	}
+
+	messages, err := h.svc.ListMessages(r.Context(), threadID, userID)
+	if err != nil {
+		if errors.Is(err, threadssvc.ErrForbidden) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		http.Error(w, "failed to list messages", http.StatusInternalServerError)
+		return
+	}
+
+	if messages == nil {
+		messages = []threadssvc.Message{}
+	}
+
+	writeJSON(w, http.StatusOK, struct {
+		Messages []threadssvc.Message `json:"messages"`
+	}{
+		Messages: messages,
+	})
+}
+
+func isValidUUID(s string) bool {
+	var id pgtype.UUID
+	return id.Scan(s) == nil && strings.EqualFold(s, id.String())
 }
 
 func (h *handler) joinThread(w http.ResponseWriter, r *http.Request) {

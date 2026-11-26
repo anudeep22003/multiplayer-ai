@@ -15,6 +15,8 @@ type stubStore struct {
 	createThreadFn      func(ctx context.Context, title, inviteToken, userID string) (db.Thread, error)
 	listUserThreadsFn   func(ctx context.Context, userID string) ([]db.Thread, error)
 	joinThreadByTokenFn func(ctx context.Context, inviteToken, userID string) (db.Thread, error)
+	isParticipantFn     func(ctx context.Context, threadID, userID string) (bool, error)
+	listMessagesFn      func(ctx context.Context, threadID string) ([]Message, error)
 }
 
 func (s *stubStore) CreateThreadWithParticipant(ctx context.Context, title, inviteToken, userID string) (db.Thread, error) {
@@ -27,6 +29,14 @@ func (s *stubStore) ListUserThreads(ctx context.Context, userID string) ([]db.Th
 
 func (s *stubStore) JoinThreadByToken(ctx context.Context, inviteToken, userID string) (db.Thread, error) {
 	return s.joinThreadByTokenFn(ctx, inviteToken, userID)
+}
+
+func (s *stubStore) IsParticipant(ctx context.Context, threadID, userID string) (bool, error) {
+	return s.isParticipantFn(ctx, threadID, userID)
+}
+
+func (s *stubStore) ListMessages(ctx context.Context, threadID string) ([]Message, error) {
+	return s.listMessagesFn(ctx, threadID)
 }
 
 func TestServiceCreateThread(t *testing.T) {
@@ -152,6 +162,43 @@ func TestServiceJoinThread(t *testing.T) {
 		svc := NewService(store, ws.NewNoopBroadcaster())
 		if _, err := svc.JoinThread(context.Background(), "user-2", "missing"); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("error = %v, want %v", err, ErrNotFound)
+		}
+	})
+}
+
+func TestServiceListMessages(t *testing.T) {
+	t.Run("returns ErrForbidden for non-participant", func(t *testing.T) {
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return false, nil
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster())
+		if _, err := svc.ListMessages(context.Background(), "t-1", "outsider"); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("error = %v, want %v", err, ErrForbidden)
+		}
+	})
+
+	t.Run("returns messages for participant", func(t *testing.T) {
+		want := []Message{{ID: "m-1", ThreadID: "t-1", SenderID: "u-1", SenderUsername: "alice", Content: "hi"}}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			listMessagesFn: func(_ context.Context, threadID string) ([]Message, error) {
+				if threadID != "t-1" {
+					t.Fatalf("threadID = %q, want %q", threadID, "t-1")
+				}
+				return want, nil
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster())
+		got, err := svc.ListMessages(context.Background(), "t-1", "u-1")
+		if err != nil {
+			t.Fatalf("ListMessages() error = %v", err)
+		}
+		if len(got) != 1 || got[0].ID != "m-1" || got[0].SenderUsername != "alice" {
+			t.Fatalf("got = %+v, want %+v", got, want)
 		}
 	})
 }

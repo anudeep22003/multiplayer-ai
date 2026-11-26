@@ -87,3 +87,36 @@ func (s *PostgresStore) JoinThreadByToken(ctx context.Context, inviteToken, user
 
 	return thread, nil
 }
+
+// IsParticipant reports whether userID is a participant of threadID.
+func (s *PostgresStore) IsParticipant(ctx context.Context, threadID, userID string) (bool, error) {
+	ok, err := s.queries.IsThreadParticipant(ctx, db.IsThreadParticipantParams{
+		ThreadID: threadID,
+		UserID:   userID,
+	})
+	if err != nil {
+		return false, fmt.Errorf("check thread participant: %w", err)
+	}
+	return ok, nil
+}
+
+// ListMessages returns all messages in threadID ordered chronologically.
+func (s *PostgresStore) ListMessages(ctx context.Context, threadID string) ([]Message, error) {
+	rows, err := s.queries.ListMessagesByThread(ctx, threadID)
+	if err != nil {
+		return nil, fmt.Errorf("list messages: %w", err)
+	}
+
+	messages := make([]Message, 0, len(rows))
+	for _, r := range rows {
+		messages = append(messages, Message{
+			ID:             r.ID,
+			ThreadID:       r.ThreadID,
+			SenderID:       r.SenderID,
+			SenderUsername: r.SenderUsername,
+			Content:        r.Content,
+			CreatedAt:      r.CreatedAt,
+		})
+	}
+	return messages, nil
+}

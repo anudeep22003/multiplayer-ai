@@ -71,6 +71,26 @@ func (q *Queries) GetThreadByInviteToken(ctx context.Context, inviteToken string
 	return i, err
 }
 
+const isThreadParticipant = `-- name: IsThreadParticipant :one
+SELECT EXISTS (
+    SELECT 1
+    FROM thread_participants
+    WHERE thread_id = $1 AND user_id = $2
+) AS is_participant
+`
+
+type IsThreadParticipantParams struct {
+	ThreadID string
+	UserID   string
+}
+
+func (q *Queries) IsThreadParticipant(ctx context.Context, arg IsThreadParticipantParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isThreadParticipant, arg.ThreadID, arg.UserID)
+	var is_participant bool
+	err := row.Scan(&is_participant)
+	return is_participant, err
+}
+
 const listThreadsByUser = `-- name: ListThreadsByUser :many
 SELECT t.id, t.title, t.invite_token, t.created_by, t.created_at, t.updated_at
 FROM threads t
