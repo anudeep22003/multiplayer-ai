@@ -7,3 +7,10 @@ RETURNING id, title, invite_token, created_by, created_at, updated_at;
 INSERT INTO thread_participants (thread_id, user_id)
 VALUES ($1, $2)
 ON CONFLICT (thread_id, user_id) DO NOTHING;
+
+-- name: ListThreadsByUser :many
+SELECT t.id, t.title, t.invite_token, t.created_by, t.created_at, t.updated_at
+FROM threads t
+INNER JOIN thread_participants tp ON tp.thread_id = t.id
+WHERE tp.user_id = $1
+ORDER BY t.updated_at DESC, t.id DESC;

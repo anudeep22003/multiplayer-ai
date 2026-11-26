@@ -28,6 +28,11 @@ func (s *Service) CreateThread(ctx context.Context, userID, title string) (db.Th
 	return s.store.CreateThreadWithParticipant(ctx, title, token, userID)
 }
 
+// ListThreads returns all threads the user participates in, ordered by updated_at DESC.
+func (s *Service) ListThreads(ctx context.Context, userID string) ([]db.Thread, error) {
+	return s.store.ListUserThreads(ctx, userID)
+}
+
 func generateInviteToken() (string, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {

@@ -12,11 +12,16 @@ import (
 )
 
 type stubStore struct {
-	createThreadFn func(ctx context.Context, title, inviteToken, userID string) (db.Thread, error)
+	createThreadFn    func(ctx context.Context, title, inviteToken, userID string) (db.Thread, error)
+	listUserThreadsFn func(ctx context.Context, userID string) ([]db.Thread, error)
 }
 
 func (s *stubStore) CreateThreadWithParticipant(ctx context.Context, title, inviteToken, userID string) (db.Thread, error) {
 	return s.createThreadFn(ctx, title, inviteToken, userID)
+}
+
+func (s *stubStore) ListUserThreads(ctx context.Context, userID string) ([]db.Thread, error) {
+	return s.listUserThreadsFn(ctx, userID)
 }
 
 func TestServiceCreateThread(t *testing.T) {
@@ -84,4 +89,25 @@ func TestServiceCreateThread(t *testing.T) {
 			t.Fatalf("error = %v, want %v", err, wantErr)
 		}
 	})
+}
+
+func TestServiceListThreads(t *testing.T) {
+	want := []db.Thread{{ID: "t-1", Title: "Alpha"}}
+	store := &stubStore{
+		listUserThreadsFn: func(_ context.Context, userID string) ([]db.Thread, error) {
+			if userID != "user-1" {
+				t.Fatalf("userID = %q, want %q", userID, "user-1")
+			}
+			return want, nil
+		},
+	}
+
+	svc := NewService(store, ws.NewNoopBroadcaster())
+	got, err := svc.ListThreads(context.Background(), "user-1")
+	if err != nil {
+		t.Fatalf("ListThreads() error = %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "t-1" {
+		t.Fatalf("got = %+v, want %+v", got, want)
+	}
 }

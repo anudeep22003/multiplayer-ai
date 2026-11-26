@@ -55,3 +55,12 @@ func (s *PostgresStore) CreateThreadWithParticipant(ctx context.Context, title, 
 
 	return thread, nil
 }
+
+// ListUserThreads returns all threads the user participates in, ordered by updated_at DESC.
+func (s *PostgresStore) ListUserThreads(ctx context.Context, userID string) ([]db.Thread, error) {
+	threads, err := s.queries.ListThreadsByUser(ctx, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list user threads: %w", err)
+	}
+	return threads, nil
+}

@@ -15,6 +15,7 @@ import (
 // Service is the narrow domain interface consumed by the threads HTTP handlers.
 type Service interface {
 	CreateThread(ctx context.Context, userID, title string) (db.Thread, error)
+	ListThreads(ctx context.Context, userID string) ([]db.Thread, error)
 }
 
 type handler struct {
@@ -47,8 +48,34 @@ func NewMux(svc Service) *http.ServeMux {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /{$}", h.createThread)
+	mux.HandleFunc("GET /{$}", h.listThreads)
 
 	return mux
+}
+
+func (h *handler) listThreads(w http.ResponseWriter, r *http.Request) {
+	userID, ok := handlers.UserIDFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	threads, err := h.svc.ListThreads(r.Context(), userID)
+	if err != nil {
+		http.Error(w, "failed to list threads", http.StatusInternalServerError)
+		return
+	}
+
+	items := make([]threadResponse, 0, len(threads))
+	for _, t := range threads {
+		items = append(items, toThreadResponse(t))
+	}
+
+	writeJSON(w, http.StatusOK, struct {
+		Threads []threadResponse `json:"threads"`
+	}{
+		Threads: items,
+	})
 }
 
 func (h *handler) createThread(w http.ResponseWriter, r *http.Request) {

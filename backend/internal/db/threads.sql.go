@@ -50,3 +50,38 @@ func (q *Queries) CreateThread(ctx context.Context, arg CreateThreadParams) (Thr
 	)
 	return i, err
 }
+
+const listThreadsByUser = `-- name: ListThreadsByUser :many
+SELECT t.id, t.title, t.invite_token, t.created_by, t.created_at, t.updated_at
+FROM threads t
+INNER JOIN thread_participants tp ON tp.thread_id = t.id
+WHERE tp.user_id = $1
+ORDER BY t.updated_at DESC, t.id DESC
+`
+
+func (q *Queries) ListThreadsByUser(ctx context.Context, userID string) ([]Thread, error) {
+	rows, err := q.db.Query(ctx, listThreadsByUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Thread{}
+	for rows.Next() {
+		var i Thread
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.InviteToken,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

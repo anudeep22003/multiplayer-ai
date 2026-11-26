@@ -22,10 +22,15 @@ import (
 
 type stubService struct {
 	createThreadFn func(ctx context.Context, userID, title string) (db.Thread, error)
+	listThreadsFn  func(ctx context.Context, userID string) ([]db.Thread, error)
 }
 
 func (s *stubService) CreateThread(ctx context.Context, userID, title string) (db.Thread, error) {
 	return s.createThreadFn(ctx, userID, title)
+}
+
+func (s *stubService) ListThreads(ctx context.Context, userID string) ([]db.Thread, error) {
+	return s.listThreadsFn(ctx, userID)
 }
 
 func withUser(req *http.Request, userID string) *http.Request {
@@ -182,5 +187,142 @@ func TestCreateThreadIntegration(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("participant count = %d, want 1", count)
+	}
+}
+
+func TestListThreads(t *testing.T) {
+	const userID = "a035565a-896f-4fdf-9b5a-185e78fb0128"
+
+	t.Run("returns empty array when user has no threads", func(t *testing.T) {
+		svc := &stubService{
+			listThreadsFn: func(context.Context, string) ([]db.Thread, error) {
+				return nil, nil
+			},
+		}
+		req := withUser(httptest.NewRequest(http.MethodGet, "/", nil), userID)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+		}
+		if strings.TrimSpace(rec.Body.String()) != `{"threads":[]}` {
+			t.Fatalf("body = %s, want {\"threads\":[]}", rec.Body.String())
+		}
+	})
+
+	t.Run("returns threads for user", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		svc := &stubService{
+			listThreadsFn: func(_ context.Context, uid string) ([]db.Thread, error) {
+				if uid != userID {
+					t.Fatalf("userID = %q, want %q", uid, userID)
+				}
+				return []db.Thread{
+					{ID: "t-2", Title: "Newer", InviteToken: "tok2", CreatedBy: uid, CreatedAt: now, UpdatedAt: now},
+					{ID: "t-1", Title: "Older", InviteToken: "tok1", CreatedBy: uid, CreatedAt: now, UpdatedAt: now.Add(-time.Minute)},
+				}, nil
+			},
+		}
+		req := withUser(httptest.NewRequest(http.MethodGet, "/", nil), userID)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+		}
+		var got struct {
+			Threads []threadResponse `json:"threads"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Threads) != 2 || got.Threads[0].ID != "t-2" || got.Threads[1].ID != "t-1" {
+			t.Fatalf("unexpected threads: %+v", got.Threads)
+		}
+	})
+
+	t.Run("missing user returns 401", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		NewMux(&stubService{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+		}
+	})
+}
+
+func TestListThreadsIntegration(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+
+	cfg := internal.Config{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
+	pool, err := postgres.NewPool(t.Context(), &cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	queries := db.New(pool)
+	suffix := time.Now().UnixNano()
+	userA, err := queries.UpsertUser(t.Context(), fmt.Sprintf("list_a_%d", suffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	userB, err := queries.UpsertUser(t.Context(), fmt.Sprintf("list_b_%d", suffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM users WHERE id IN ($1, $2)", userA.ID, userB.ID)
+	})
+
+	store := threadssvc.NewPostgresStore(pool, queries)
+	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster())
+
+	t1, err := svc.CreateThread(t.Context(), userA.ID, "Older")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := svc.CreateThread(t.Context(), userA.ID, "Newer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t3, err := svc.CreateThread(t.Context(), userB.ID, "Other User")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM threads WHERE id IN ($1, $2, $3)", t1.ID, t2.ID, t3.ID)
+	})
+
+	// Ensure distinct updated_at ordering.
+	if _, err := pool.Exec(t.Context(), "UPDATE threads SET updated_at = NOW() - INTERVAL '1 minute' WHERE id = $1", t1.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := handlers.Assemble(handlers.RouteGroup{
+		Prefix:  "/threads",
+		Handler: handlers.Chain(handlers.DevUserMiddleware, handlers.RequireUser)(NewMux(svc)),
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/threads", nil)
+	req.Header.Set("X-Dev-User-Id", userA.ID)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	var got struct {
+		Threads []threadResponse `json:"threads"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Threads) != 2 || got.Threads[0].ID != t2.ID || got.Threads[1].ID != t1.ID {
+		t.Fatalf("got threads = %+v, want [%s, %s]", got.Threads, t2.ID, t1.ID)
 	}
 }

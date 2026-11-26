@@ -20,6 +20,7 @@ var (
 // Store is the persistence boundary owned by the threads domain subsystem.
 type Store interface {
 	CreateThreadWithParticipant(ctx context.Context, title, inviteToken, userID string) (db.Thread, error)
+	ListUserThreads(ctx context.Context, userID string) ([]db.Thread, error)
 }
 
 // Service implements threads and messages domain logic.
