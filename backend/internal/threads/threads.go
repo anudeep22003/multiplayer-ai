@@ -33,6 +33,15 @@ func (s *Service) ListThreads(ctx context.Context, userID string) ([]db.Thread, 
 	return s.store.ListUserThreads(ctx, userID)
 }
 
+// JoinThread adds userID to the thread identified by inviteToken.
+func (s *Service) JoinThread(ctx context.Context, userID, inviteToken string) (db.Thread, error) {
+	inviteToken = strings.TrimSpace(inviteToken)
+	if inviteToken == "" {
+		return db.Thread{}, ErrInvalidInput
+	}
+	return s.store.JoinThreadByToken(ctx, inviteToken, userID)
+}
+
 func generateInviteToken() (string, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {

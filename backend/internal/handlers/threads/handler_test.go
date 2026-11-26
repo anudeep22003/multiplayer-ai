@@ -23,6 +23,7 @@ import (
 type stubService struct {
 	createThreadFn func(ctx context.Context, userID, title string) (db.Thread, error)
 	listThreadsFn  func(ctx context.Context, userID string) ([]db.Thread, error)
+	joinThreadFn   func(ctx context.Context, userID, inviteToken string) (db.Thread, error)
 }
 
 func (s *stubService) CreateThread(ctx context.Context, userID, title string) (db.Thread, error) {
@@ -31,6 +32,10 @@ func (s *stubService) CreateThread(ctx context.Context, userID, title string) (d
 
 func (s *stubService) ListThreads(ctx context.Context, userID string) ([]db.Thread, error) {
 	return s.listThreadsFn(ctx, userID)
+}
+
+func (s *stubService) JoinThread(ctx context.Context, userID, inviteToken string) (db.Thread, error) {
+	return s.joinThreadFn(ctx, userID, inviteToken)
 }
 
 func withUser(req *http.Request, userID string) *http.Request {
@@ -324,5 +329,146 @@ func TestListThreadsIntegration(t *testing.T) {
 	}
 	if len(got.Threads) != 2 || got.Threads[0].ID != t2.ID || got.Threads[1].ID != t1.ID {
 		t.Fatalf("got threads = %+v, want [%s, %s]", got.Threads, t2.ID, t1.ID)
+	}
+}
+
+func TestJoinThread(t *testing.T) {
+	const userID = "a035565a-896f-4fdf-9b5a-185e78fb0128"
+
+	t.Run("joins thread and returns 200", func(t *testing.T) {
+		svc := &stubService{
+			joinThreadFn: func(_ context.Context, uid, token string) (db.Thread, error) {
+				if uid != userID || token != "tok-123" {
+					t.Fatalf("got (%q, %q)", uid, token)
+				}
+				return db.Thread{ID: "t-1", Title: "Shared", InviteToken: token, CreatedBy: "owner-1"}, nil
+			},
+		}
+
+		req := withUser(httptest.NewRequest(http.MethodPost, "/join", strings.NewReader(`{"inviteToken":"tok-123"}`)), userID)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+		}
+		var got threadResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.ID != "t-1" || got.InviteToken != "tok-123" {
+			t.Fatalf("unexpected response: %+v", got)
+		}
+	})
+
+	t.Run("unknown token returns 404", func(t *testing.T) {
+		svc := &stubService{
+			joinThreadFn: func(context.Context, string, string) (db.Thread, error) {
+				return db.Thread{}, threadssvc.ErrNotFound
+			},
+		}
+		req := withUser(httptest.NewRequest(http.MethodPost, "/join", strings.NewReader(`{"inviteToken":"nope"}`)), userID)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusNotFound)
+		}
+	})
+
+	t.Run("empty token returns 400", func(t *testing.T) {
+		svc := &stubService{
+			joinThreadFn: func(context.Context, string, string) (db.Thread, error) {
+				return db.Thread{}, threadssvc.ErrInvalidInput
+			},
+		}
+		req := withUser(httptest.NewRequest(http.MethodPost, "/join", strings.NewReader(`{"inviteToken":""}`)), userID)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+		}
+	})
+
+	t.Run("missing user returns 401", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		NewMux(&stubService{}).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/join", strings.NewReader(`{"inviteToken":"tok"}`)))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+		}
+	})
+}
+
+func TestJoinThreadIntegration(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+
+	cfg := internal.Config{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
+	pool, err := postgres.NewPool(t.Context(), &cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	queries := db.New(pool)
+	suffix := time.Now().UnixNano()
+	owner, err := queries.UpsertUser(t.Context(), fmt.Sprintf("join_owner_%d", suffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	joiner, err := queries.UpsertUser(t.Context(), fmt.Sprintf("join_member_%d", suffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM users WHERE id IN ($1, $2)", owner.ID, joiner.ID)
+	})
+
+	store := threadssvc.NewPostgresStore(pool, queries)
+	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster())
+
+	created, err := svc.CreateThread(t.Context(), owner.ID, "Joinable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM threads WHERE id = $1", created.ID)
+	})
+
+	mux := handlers.Assemble(handlers.RouteGroup{
+		Prefix:  "/threads",
+		Handler: handlers.Chain(handlers.DevUserMiddleware, handlers.RequireUser)(NewMux(svc)),
+	})
+
+	// Join twice to verify ON CONFLICT DO NOTHING idempotency.
+	for i := range 2 {
+		body := fmt.Sprintf(`{"inviteToken":%q}`, created.InviteToken)
+		req := httptest.NewRequest(http.MethodPost, "/threads/join", strings.NewReader(body))
+		req.Header.Set("X-Dev-User-Id", joiner.ID)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("attempt %d: status = %d, want %d: %s", i+1, rec.Code, http.StatusOK, rec.Body.String())
+		}
+		var got threadResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.ID != created.ID {
+			t.Fatalf("attempt %d: got ID %q, want %q", i+1, got.ID, created.ID)
+		}
+	}
+
+	// Unknown invite token returns 404.
+	req := httptest.NewRequest(http.MethodPost, "/threads/join", strings.NewReader(`{"inviteToken":"does-not-exist"}`))
+	req.Header.Set("X-Dev-User-Id", joiner.ID)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown token status = %d, want %d", rec.Code, http.StatusNotFound)
 	}
 }

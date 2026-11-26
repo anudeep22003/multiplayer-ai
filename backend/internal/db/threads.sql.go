@@ -51,6 +51,26 @@ func (q *Queries) CreateThread(ctx context.Context, arg CreateThreadParams) (Thr
 	return i, err
 }
 
+const getThreadByInviteToken = `-- name: GetThreadByInviteToken :one
+SELECT id, title, invite_token, created_by, created_at, updated_at
+FROM threads
+WHERE invite_token = $1
+`
+
+func (q *Queries) GetThreadByInviteToken(ctx context.Context, inviteToken string) (Thread, error) {
+	row := q.db.QueryRow(ctx, getThreadByInviteToken, inviteToken)
+	var i Thread
+	err := row.Scan(
+		&i.ID,
+		&i.Title,
+		&i.InviteToken,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const listThreadsByUser = `-- name: ListThreadsByUser :many
 SELECT t.id, t.title, t.invite_token, t.created_by, t.created_at, t.updated_at
 FROM threads t

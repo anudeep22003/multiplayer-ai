@@ -14,3 +14,8 @@ FROM threads t
 INNER JOIN thread_participants tp ON tp.thread_id = t.id
 WHERE tp.user_id = $1
 ORDER BY t.updated_at DESC, t.id DESC;
+
+-- name: GetThreadByInviteToken :one
+SELECT id, title, invite_token, created_by, created_at, updated_at
+FROM threads
+WHERE invite_token = $1;

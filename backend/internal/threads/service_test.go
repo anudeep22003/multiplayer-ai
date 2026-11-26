@@ -12,8 +12,9 @@ import (
 )
 
 type stubStore struct {
-	createThreadFn    func(ctx context.Context, title, inviteToken, userID string) (db.Thread, error)
-	listUserThreadsFn func(ctx context.Context, userID string) ([]db.Thread, error)
+	createThreadFn      func(ctx context.Context, title, inviteToken, userID string) (db.Thread, error)
+	listUserThreadsFn   func(ctx context.Context, userID string) ([]db.Thread, error)
+	joinThreadByTokenFn func(ctx context.Context, inviteToken, userID string) (db.Thread, error)
 }
 
 func (s *stubStore) CreateThreadWithParticipant(ctx context.Context, title, inviteToken, userID string) (db.Thread, error) {
@@ -22,6 +23,10 @@ func (s *stubStore) CreateThreadWithParticipant(ctx context.Context, title, invi
 
 func (s *stubStore) ListUserThreads(ctx context.Context, userID string) ([]db.Thread, error) {
 	return s.listUserThreadsFn(ctx, userID)
+}
+
+func (s *stubStore) JoinThreadByToken(ctx context.Context, inviteToken, userID string) (db.Thread, error) {
+	return s.joinThreadByTokenFn(ctx, inviteToken, userID)
 }
 
 func TestServiceCreateThread(t *testing.T) {
@@ -110,4 +115,43 @@ func TestServiceListThreads(t *testing.T) {
 	if len(got) != 1 || got[0].ID != "t-1" {
 		t.Fatalf("got = %+v, want %+v", got, want)
 	}
+}
+
+func TestServiceJoinThread(t *testing.T) {
+	t.Run("rejects blank invite token", func(t *testing.T) {
+		svc := NewService(&stubStore{}, ws.NewNoopBroadcaster())
+		if _, err := svc.JoinThread(context.Background(), "user-1", "   "); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("error = %v, want %v", err, ErrInvalidInput)
+		}
+	})
+
+	t.Run("trims token and delegates to store", func(t *testing.T) {
+		var gotToken, gotUser string
+		store := &stubStore{
+			joinThreadByTokenFn: func(_ context.Context, token, userID string) (db.Thread, error) {
+				gotToken, gotUser = token, userID
+				return db.Thread{ID: "t-1", InviteToken: token}, nil
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster())
+		thread, err := svc.JoinThread(context.Background(), "user-2", "  tok-abc  ")
+		if err != nil {
+			t.Fatalf("JoinThread() error = %v", err)
+		}
+		if gotToken != "tok-abc" || gotUser != "user-2" || thread.ID != "t-1" {
+			t.Fatalf("got (%q, %q, %+v)", gotToken, gotUser, thread)
+		}
+	})
+
+	t.Run("propagates ErrNotFound", func(t *testing.T) {
+		store := &stubStore{
+			joinThreadByTokenFn: func(context.Context, string, string) (db.Thread, error) {
+				return db.Thread{}, ErrNotFound
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster())
+		if _, err := svc.JoinThread(context.Background(), "user-2", "missing"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("error = %v, want %v", err, ErrNotFound)
+		}
+	})
 }

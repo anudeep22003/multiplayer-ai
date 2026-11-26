@@ -10,12 +10,14 @@ import (
 
 	"github.com/anudeep22003/multiplayer-ai/internal/db"
 	"github.com/anudeep22003/multiplayer-ai/internal/handlers"
+	threadssvc "github.com/anudeep22003/multiplayer-ai/internal/threads"
 )
 
 // Service is the narrow domain interface consumed by the threads HTTP handlers.
 type Service interface {
 	CreateThread(ctx context.Context, userID, title string) (db.Thread, error)
 	ListThreads(ctx context.Context, userID string) ([]db.Thread, error)
+	JoinThread(ctx context.Context, userID, inviteToken string) (db.Thread, error)
 }
 
 type handler struct {
@@ -49,8 +51,54 @@ func NewMux(svc Service) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /{$}", h.createThread)
 	mux.HandleFunc("GET /{$}", h.listThreads)
+	mux.HandleFunc("POST /join", h.joinThread)
 
 	return mux
+}
+
+func (h *handler) joinThread(w http.ResponseWriter, r *http.Request) {
+	userID, ok := handlers.UserIDFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	var input struct {
+		InviteToken string `json:"inviteToken"`
+	}
+	if err := decodeJSON(r.Body, &input); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	thread, err := h.svc.JoinThread(r.Context(), userID, input.InviteToken)
+	if err != nil {
+		switch {
+		case errors.Is(err, threadssvc.ErrInvalidInput):
+			http.Error(w, "inviteToken cannot be empty", http.StatusBadRequest)
+		case errors.Is(err, threadssvc.ErrNotFound):
+			http.Error(w, "thread not found", http.StatusNotFound)
+		default:
+			http.Error(w, "failed to join thread", http.StatusInternalServerError)
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toThreadResponse(thread))
+}
+
+func decodeJSON(body io.Reader, dst any) error {
+	if body == nil {
+		return errors.New("empty body")
+	}
+	dec := json.NewDecoder(body)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("trailing data")
+	}
+	return nil
 }
 
 func (h *handler) listThreads(w http.ResponseWriter, r *http.Request) {

@@ -2,9 +2,11 @@ package threads
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/anudeep22003/multiplayer-ai/internal/db"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -63,4 +65,25 @@ func (s *PostgresStore) ListUserThreads(ctx context.Context, userID string) ([]d
 		return nil, fmt.Errorf("list user threads: %w", err)
 	}
 	return threads, nil
+}
+
+// JoinThreadByToken looks up a thread by inviteToken and idempotently adds userID
+// as a participant. Returns ErrNotFound if no thread matches inviteToken.
+func (s *PostgresStore) JoinThreadByToken(ctx context.Context, inviteToken, userID string) (db.Thread, error) {
+	thread, err := s.queries.GetThreadByInviteToken(ctx, inviteToken)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return db.Thread{}, ErrNotFound
+		}
+		return db.Thread{}, fmt.Errorf("get thread by invite token: %w", err)
+	}
+
+	if err := s.queries.AddThreadParticipant(ctx, db.AddThreadParticipantParams{
+		ThreadID: thread.ID,
+		UserID:   userID,
+	}); err != nil {
+		return db.Thread{}, fmt.Errorf("add participant: %w", err)
+	}
+
+	return thread, nil
 }
