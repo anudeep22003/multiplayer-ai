@@ -30,3 +30,51 @@ func TestDevUserMiddleware(t *testing.T) {
 		}
 	}
 }
+
+func TestUserIDContextHelpers(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/threads", nil)
+	if id, ok := UserIDFromContext(req.Context()); ok || id != "" {
+		t.Fatalf("UserIDFromContext(empty) = (%q, %v), want (\"\", false)", id, ok)
+	}
+
+	const want = "a035565a-896f-4fdf-9b5a-185e78fb0128"
+	ctx := WithUserID(req.Context(), want)
+	if id, ok := UserIDFromContext(ctx); !ok || id != want {
+		t.Fatalf("UserIDFromContext(set) = (%q, %v), want (%q, true)", id, ok, want)
+	}
+}
+
+func TestRequireUser(t *testing.T) {
+	const id = "a035565a-896f-4fdf-9b5a-185e78fb0128"
+	handler := Chain(DevUserMiddleware, RequireUser)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, ok := UserIDFromContext(r.Context())
+		if !ok || got != id {
+			t.Errorf("UserIDFromContext = (%q, %v), want (%q, true)", got, ok, id)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	tests := []struct {
+		name       string
+		header     string
+		wantStatus int
+	}{
+		{name: "missing header returns 401", header: "", wantStatus: http.StatusUnauthorized},
+		{name: "invalid uuid returns 400", header: "not-a-uuid", wantStatus: http.StatusBadRequest},
+		{name: "valid uuid succeeds", header: id, wantStatus: http.StatusOK},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/threads", nil)
+			if tc.header != "" {
+				req.Header.Set("X-Dev-User-Id", tc.header)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Errorf("status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+		})
+	}
+}
