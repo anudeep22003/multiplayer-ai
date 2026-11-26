@@ -10,6 +10,52 @@ import (
 	"time"
 )
 
+const createMessage = `-- name: CreateMessage :one
+WITH inserted AS (
+    INSERT INTO messages (thread_id, sender_id, content)
+    VALUES ($1, $2, $3)
+    RETURNING id, thread_id, sender_id, content, created_at
+)
+SELECT
+    i.id,
+    i.thread_id,
+    i.sender_id,
+    COALESCE(u.username, '')::text AS sender_username,
+    i.content,
+    i.created_at
+FROM inserted i
+LEFT JOIN users u ON u.id = i.sender_id
+`
+
+type CreateMessageParams struct {
+	ThreadID string
+	SenderID string
+	Content  string
+}
+
+type CreateMessageRow struct {
+	ID             string
+	ThreadID       string
+	SenderID       string
+	SenderUsername string
+	Content        string
+	CreatedAt      time.Time
+}
+
+func (q *Queries) CreateMessage(ctx context.Context, arg CreateMessageParams) (CreateMessageRow, error) {
+	row := q.db.QueryRow(ctx, createMessage, arg.ThreadID, arg.SenderID, arg.Content)
+	var i CreateMessageRow
+	err := row.Scan(
+		&i.ID,
+		&i.ThreadID,
+		&i.SenderID,
+		&i.SenderUsername,
+		&i.Content,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const listMessagesByThread = `-- name: ListMessagesByThread :many
 SELECT
     m.id,
@@ -58,4 +104,15 @@ func (q *Queries) ListMessagesByThread(ctx context.Context, threadID string) ([]
 		return nil, err
 	}
 	return items, nil
+}
+
+const touchThreadUpdatedAt = `-- name: TouchThreadUpdatedAt :exec
+UPDATE threads
+SET updated_at = NOW()
+WHERE id = $1
+`
+
+func (q *Queries) TouchThreadUpdatedAt(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, touchThreadUpdatedAt, id)
+	return err
 }

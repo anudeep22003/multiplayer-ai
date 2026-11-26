@@ -120,3 +120,41 @@ func (s *PostgresStore) ListMessages(ctx context.Context, threadID string) ([]Me
 	}
 	return messages, nil
 }
+
+// CreateMessageAndTouchThread inserts a message, updates threads.updated_at,
+// and returns the hydrated Message inside a single database transaction.
+func (s *PostgresStore) CreateMessageAndTouchThread(ctx context.Context, threadID, senderID, content string) (Message, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Message{}, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	qtx := s.queries.WithTx(tx)
+
+	row, err := qtx.CreateMessage(ctx, db.CreateMessageParams{
+		ThreadID: threadID,
+		SenderID: senderID,
+		Content:  content,
+	})
+	if err != nil {
+		return Message{}, fmt.Errorf("create message: %w", err)
+	}
+
+	if err := qtx.TouchThreadUpdatedAt(ctx, threadID); err != nil {
+		return Message{}, fmt.Errorf("touch thread updated_at: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return Message{}, fmt.Errorf("commit tx: %w", err)
+	}
+
+	return Message{
+		ID:             row.ID,
+		ThreadID:       row.ThreadID,
+		SenderID:       row.SenderID,
+		SenderUsername: row.SenderUsername,
+		Content:        row.Content,
+		CreatedAt:      row.CreatedAt,
+	}, nil
+}

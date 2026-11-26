@@ -2,6 +2,7 @@ package threads
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -11,12 +12,29 @@ import (
 	"github.com/anudeep22003/multiplayer-ai/internal/ws"
 )
 
+type spyBroadcaster struct {
+	calls []struct {
+		threadID string
+		payload  []byte
+	}
+	err error
+}
+
+func (b *spyBroadcaster) BroadcastToThread(_ context.Context, threadID string, payload []byte) error {
+	b.calls = append(b.calls, struct {
+		threadID string
+		payload  []byte
+	}{threadID: threadID, payload: append([]byte(nil), payload...)})
+	return b.err
+}
+
 type stubStore struct {
 	createThreadFn      func(ctx context.Context, title, inviteToken, userID string) (db.Thread, error)
 	listUserThreadsFn   func(ctx context.Context, userID string) ([]db.Thread, error)
 	joinThreadByTokenFn func(ctx context.Context, inviteToken, userID string) (db.Thread, error)
 	isParticipantFn     func(ctx context.Context, threadID, userID string) (bool, error)
 	listMessagesFn      func(ctx context.Context, threadID string) ([]Message, error)
+	createMessageFn     func(ctx context.Context, threadID, senderID, content string) (Message, error)
 }
 
 func (s *stubStore) CreateThreadWithParticipant(ctx context.Context, title, inviteToken, userID string) (db.Thread, error) {
@@ -37,6 +55,10 @@ func (s *stubStore) IsParticipant(ctx context.Context, threadID, userID string) 
 
 func (s *stubStore) ListMessages(ctx context.Context, threadID string) ([]Message, error) {
 	return s.listMessagesFn(ctx, threadID)
+}
+
+func (s *stubStore) CreateMessageAndTouchThread(ctx context.Context, threadID, senderID, content string) (Message, error) {
+	return s.createMessageFn(ctx, threadID, senderID, content)
 }
 
 func TestServiceCreateThread(t *testing.T) {
@@ -199,6 +221,107 @@ func TestServiceListMessages(t *testing.T) {
 		}
 		if len(got) != 1 || got[0].ID != "m-1" || got[0].SenderUsername != "alice" {
 			t.Fatalf("got = %+v, want %+v", got, want)
+		}
+	})
+}
+
+func TestServiceCreateMessage(t *testing.T) {
+	t.Run("returns ErrForbidden for non-participant", func(t *testing.T) {
+		spy := &spyBroadcaster{}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return false, nil
+			},
+		}
+		svc := NewService(store, spy)
+		if _, err := svc.CreateMessage(context.Background(), "t-1", "outsider", "hello"); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("error = %v, want %v", err, ErrForbidden)
+		}
+		if len(spy.calls) != 0 {
+			t.Fatalf("expected no broadcast on forbidden")
+		}
+	})
+
+	t.Run("returns ErrInvalidInput for blank content", func(t *testing.T) {
+		spy := &spyBroadcaster{}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+		}
+		svc := NewService(store, spy)
+		if _, err := svc.CreateMessage(context.Background(), "t-1", "u-1", "   "); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("error = %v, want %v", err, ErrInvalidInput)
+		}
+		if len(spy.calls) != 0 {
+			t.Fatalf("expected no broadcast on invalid input")
+		}
+	})
+
+	t.Run("persists trimmed message and broadcasts user_message_created frame", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		spy := &spyBroadcaster{}
+		var gotContent string
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			createMessageFn: func(_ context.Context, threadID, senderID, content string) (Message, error) {
+				gotContent = content
+				return Message{
+					ID:             "m-1",
+					ThreadID:       threadID,
+					SenderID:       senderID,
+					SenderUsername: "alice",
+					Content:        content,
+					CreatedAt:      now,
+				}, nil
+			},
+		}
+
+		svc := NewService(store, spy)
+		msg, err := svc.CreateMessage(context.Background(), "t-1", "u-1", "  hello world  ")
+		if err != nil {
+			t.Fatalf("CreateMessage() error = %v", err)
+		}
+		if gotContent != "hello world" || msg.Content != "hello world" || msg.SenderUsername != "alice" {
+			t.Fatalf("unexpected message: %+v", msg)
+		}
+		if len(spy.calls) != 1 || spy.calls[0].threadID != "t-1" {
+			t.Fatalf("unexpected broadcast calls: %+v", spy.calls)
+		}
+
+		var frame struct {
+			Type     string  `json:"type"`
+			ThreadID string  `json:"threadId"`
+			Message  Message `json:"message"`
+		}
+		if err := json.Unmarshal(spy.calls[0].payload, &frame); err != nil {
+			t.Fatalf("unmarshal broadcast payload: %v", err)
+		}
+		if frame.Type != "user_message_created" || frame.ThreadID != "t-1" || frame.Message.ID != "m-1" || frame.Message.SenderUsername != "alice" {
+			t.Fatalf("unexpected broadcast frame: %+v", frame)
+		}
+	})
+
+	t.Run("broadcast error does not fail CreateMessage", func(t *testing.T) {
+		spy := &spyBroadcaster{err: errors.New("apigw timeout")}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			createMessageFn: func(_ context.Context, threadID, senderID, content string) (Message, error) {
+				return Message{ID: "m-2", ThreadID: threadID, SenderID: senderID, Content: content}, nil
+			},
+		}
+
+		svc := NewService(store, spy)
+		msg, err := svc.CreateMessage(context.Background(), "t-1", "u-1", "still succeeds")
+		if err != nil {
+			t.Fatalf("CreateMessage() error = %v, want nil", err)
+		}
+		if msg.ID != "m-2" || len(spy.calls) != 1 {
+			t.Fatalf("unexpected result: msg=%+v calls=%d", msg, len(spy.calls))
 		}
 	})
 }

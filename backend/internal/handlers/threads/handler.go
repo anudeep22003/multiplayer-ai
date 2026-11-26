@@ -21,6 +21,7 @@ type Service interface {
 	ListThreads(ctx context.Context, userID string) ([]db.Thread, error)
 	JoinThread(ctx context.Context, userID, inviteToken string) (db.Thread, error)
 	ListMessages(ctx context.Context, threadID, userID string) ([]threadssvc.Message, error)
+	CreateMessage(ctx context.Context, threadID, userID, content string) (threadssvc.Message, error)
 }
 
 type handler struct {
@@ -56,8 +57,50 @@ func NewMux(svc Service) *http.ServeMux {
 	mux.HandleFunc("GET /{$}", h.listThreads)
 	mux.HandleFunc("POST /join", h.joinThread)
 	mux.HandleFunc("GET /{id}/messages", h.listMessages)
+	mux.HandleFunc("POST /{id}/messages", h.createMessage)
 
 	return mux
+}
+
+func (h *handler) createMessage(w http.ResponseWriter, r *http.Request) {
+	userID, ok := handlers.UserIDFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	threadID := r.PathValue("id")
+	if !isValidUUID(threadID) {
+		http.Error(w, "invalid thread id", http.StatusBadRequest)
+		return
+	}
+
+	var input struct {
+		Content string `json:"content"`
+	}
+	if err := decodeJSON(r.Body, &input); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	msg, err := h.svc.CreateMessage(r.Context(), threadID, userID, input.Content)
+	if err != nil {
+		switch {
+		case errors.Is(err, threadssvc.ErrForbidden):
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case errors.Is(err, threadssvc.ErrInvalidInput):
+			http.Error(w, "content cannot be empty", http.StatusBadRequest)
+		default:
+			http.Error(w, "failed to create message", http.StatusInternalServerError)
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, struct {
+		Message threadssvc.Message `json:"message"`
+	}{
+		Message: msg,
+	})
 }
 
 func (h *handler) listMessages(w http.ResponseWriter, r *http.Request) {

@@ -35,6 +35,7 @@ type Store interface {
 	JoinThreadByToken(ctx context.Context, inviteToken, userID string) (db.Thread, error)
 	IsParticipant(ctx context.Context, threadID, userID string) (bool, error)
 	ListMessages(ctx context.Context, threadID string) ([]Message, error)
+	CreateMessageAndTouchThread(ctx context.Context, threadID, senderID, content string) (Message, error)
 }
 
 // Service implements threads and messages domain logic.
