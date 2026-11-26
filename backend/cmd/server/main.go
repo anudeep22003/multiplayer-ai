@@ -13,6 +13,7 @@ import (
 	"github.com/anudeep22003/multiplayer-ai/internal/app"
 	"github.com/anudeep22003/multiplayer-ai/internal/postgres"
 	"github.com/anudeep22003/multiplayer-ai/internal/server"
+	"github.com/anudeep22003/multiplayer-ai/internal/ws"
 	"github.com/joho/godotenv"
 )
 
@@ -35,7 +36,8 @@ func main() {
 	}
 	defer pool.Close()
 
-	handler := app.NewHandler(pool)
+	broadcaster := ws.NewNoopBroadcaster()
+	handler := app.NewHandler(pool, broadcaster)
 	srv := server.New(&config, handler)
 
 	log.Printf("Starting %s (%s) on %s", config.AppName, config.Environment, srv.Addr)

@@ -9,6 +9,7 @@ import (
 	"github.com/anudeep22003/multiplayer-ai/internal"
 	"github.com/anudeep22003/multiplayer-ai/internal/app"
 	"github.com/anudeep22003/multiplayer-ai/internal/postgres"
+	"github.com/anudeep22003/multiplayer-ai/internal/ws"
 	"github.com/aws/aws-lambda-go/lambda"
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 	"github.com/joho/godotenv"
@@ -30,7 +31,8 @@ func main() {
 	}
 	defer pool.Close()
 
-	handler := app.NewHandler(pool)
+	broadcaster := ws.NewNoopBroadcaster()
+	handler := app.NewHandler(pool, broadcaster)
 
 	adapter := httpadapter.NewV2(handler)
 	lambda.Start(adapter.ProxyWithContext)
