@@ -27,5 +27,13 @@ func mount(root *http.ServeMux, prefix string, h http.Handler) {
 	if !strings.HasPrefix(prefix, "/") {
 		prefix = "/" + prefix
 	}
+	root.Handle(prefix, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = "/"
+		if r2.URL.RawPath != "" {
+			r2.URL.RawPath = "/"
+		}
+		h.ServeHTTP(w, r2)
+	}))
 	root.Handle(prefix+"/", http.StripPrefix(prefix, h))
 }
