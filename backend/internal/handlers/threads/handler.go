@@ -1,0 +1,100 @@
+package threads
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/anudeep22003/multiplayer-ai/internal/db"
+	"github.com/anudeep22003/multiplayer-ai/internal/handlers"
+)
+
+// Service is the narrow domain interface consumed by the threads HTTP handlers.
+type Service interface {
+	CreateThread(ctx context.Context, userID, title string) (db.Thread, error)
+}
+
+type handler struct {
+	svc Service
+}
+
+type threadResponse struct {
+	ID          string    `json:"id"`
+	Title       string    `json:"title"`
+	InviteToken string    `json:"inviteToken"`
+	CreatedBy   string    `json:"createdBy"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+func toThreadResponse(t db.Thread) threadResponse {
+	return threadResponse{
+		ID:          t.ID,
+		Title:       t.Title,
+		InviteToken: t.InviteToken,
+		CreatedBy:   t.CreatedBy,
+		CreatedAt:   t.CreatedAt,
+		UpdatedAt:   t.UpdatedAt,
+	}
+}
+
+// NewMux constructs the HTTP handler for the /threads route group.
+func NewMux(svc Service) *http.ServeMux {
+	h := &handler{svc: svc}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /{$}", h.createThread)
+
+	return mux
+}
+
+func (h *handler) createThread(w http.ResponseWriter, r *http.Request) {
+	userID, ok := handlers.UserIDFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	var input struct {
+		Title string `json:"title"`
+	}
+
+	if err := decodeOptionalJSON(r.Body, &input); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	thread, err := h.svc.CreateThread(r.Context(), userID, input.Title)
+	if err != nil {
+		http.Error(w, "failed to create thread", http.StatusInternalServerError)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, toThreadResponse(thread))
+}
+
+func decodeOptionalJSON(body io.Reader, dst any) error {
+	if body == nil {
+		return nil
+	}
+	dec := json.NewDecoder(body)
+	if err := dec.Decode(dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("trailing data")
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

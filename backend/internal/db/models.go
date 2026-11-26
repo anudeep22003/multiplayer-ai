@@ -8,6 +8,29 @@ import (
 	"time"
 )
 
+type Message struct {
+	ID        string
+	ThreadID  string
+	SenderID  string
+	Content   string
+	CreatedAt time.Time
+}
+
+type Thread struct {
+	ID          string
+	Title       string
+	InviteToken string
+	CreatedBy   string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type ThreadParticipant struct {
+	ThreadID string
+	UserID   string
+	JoinedAt time.Time
+}
+
 type User struct {
 	ID        string
 	Username  string
