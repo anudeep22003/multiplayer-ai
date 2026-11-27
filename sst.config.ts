@@ -46,6 +46,8 @@ export default $config({
         DATABASE_URL: databaseUrl.value,
         CONNECTIONS_TABLE: connectionsTable.name,
         ENVIRONMENT: $app.stage,
+        DB_MIN_CONNS: "0",
+        DB_MAX_CONNS: "4",
       },
       permissions: [
         {
