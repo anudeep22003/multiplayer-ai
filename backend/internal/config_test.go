@@ -41,5 +41,25 @@ func TestLoad(t *testing.T) {
 		if cfg.DBConnectTimeout != 5*time.Second {
 			t.Errorf("DBConnectTimeout = %v, want 5s", cfg.DBConnectTimeout)
 		}
+		if cfg.ConnectionsTable != "" || cfg.WSManagementEndpoint != "" {
+			t.Errorf("WS fields = (%q, %q), want empty defaults", cfg.ConnectionsTable, cfg.WSManagementEndpoint)
+		}
+	})
+
+	t.Run("loads optional AWS WebSocket fields when set", func(t *testing.T) {
+		t.Setenv("DATABASE_URL", "postgres://multiplayer_ai:multiplayer_ai@localhost:5432/multiplayer_ai?sslmode=disable")
+		t.Setenv("CONNECTIONS_TABLE", "multiplayer-ai-dev-wsConnections")
+		t.Setenv("WS_MANAGEMENT_ENDPOINT", "https://abc123.execute-api.us-east-2.amazonaws.com/$default")
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() unexpected error: %v", err)
+		}
+		if cfg.ConnectionsTable != "multiplayer-ai-dev-wsConnections" {
+			t.Errorf("ConnectionsTable = %q, want %q", cfg.ConnectionsTable, "multiplayer-ai-dev-wsConnections")
+		}
+		if cfg.WSManagementEndpoint != "https://abc123.execute-api.us-east-2.amazonaws.com/$default" {
+			t.Errorf("WSManagementEndpoint = %q, want %q", cfg.WSManagementEndpoint, "https://abc123.execute-api.us-east-2.amazonaws.com/$default")
+		}
 	})
 }

@@ -25,6 +25,9 @@ type Config struct {
 	DBMaxConnLifetime time.Duration `env:"DB_MAX_CONN_LIFETIME" envDefault:"1h"`
 	DBMaxConnIdleTime time.Duration `env:"DB_MAX_CONN_IDLE_TIME" envDefault:"30m"`
 	DBConnectTimeout  time.Duration `env:"DB_CONNECT_TIMEOUT" envDefault:"5s"`
+
+	ConnectionsTable     string `env:"CONNECTIONS_TABLE"`
+	WSManagementEndpoint string `env:"WS_MANAGEMENT_ENDPOINT"`
 }
 
 // Load reads environment variables, applying defaults for unset values.
