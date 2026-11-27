@@ -40,3 +40,5 @@ Run all commands from `backend/` so `.env.local` and module paths resolve proper
 - Accept small interfaces at the consumer side; return concrete structs from constructors.
 - Write deterministic, table-driven tests (`*_test.go`) alongside implementation code, using `net/http/httptest` for HTTP handlers.
 - Always verify changes with `go vet ./...`, `go test -race ./...`, and `go build ./...` before considering work complete.
+- No magic strings or values in the middle of code; declare as a `const` at the top of the file before using it.
+- Use explicit, domain-specific names for types, files, and methods so their exact purpose and scope are clear at the call site; avoid generic or opaque names.
