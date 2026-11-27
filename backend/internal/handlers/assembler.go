@@ -27,6 +27,11 @@ func mount(root *http.ServeMux, prefix string, h http.Handler) {
 	if !strings.HasPrefix(prefix, "/") {
 		prefix = "/" + prefix
 	}
+
+	// Registering only prefix+"/" causes ServeMux to 301-redirect /threads -> /threads/
+	// (which drops POST bodies), while StripPrefix("/threads") on "/threads" leaves "".
+	// Cloning r avoids mutating r.URL.Path in place for outer logging/metrics middleware.
+	// see thread for more detail: https://share.gemini.google/Idh8iuwJCiHF
 	root.Handle(prefix, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r2 := r.Clone(r.Context())
 		r2.URL.Path = "/"
