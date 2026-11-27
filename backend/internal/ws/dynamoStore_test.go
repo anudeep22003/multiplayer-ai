@@ -31,7 +31,7 @@ func (f *fakeDynamoAPI) DeleteItem(ctx context.Context, params *dynamodb.DeleteI
 	return f.deleteFn(ctx, params)
 }
 
-func TestDynamoStorePut(t *testing.T) {
+func TestDynamoStoreSaveConnection(t *testing.T) {
 	const (
 		threadID = "thread-1"
 		connID   = "conn-1"
@@ -48,8 +48,8 @@ func TestDynamoStorePut(t *testing.T) {
 	}
 
 	store := NewDynamoStore(testConnectionsTable, ddb)
-	if err := store.Put(context.Background(), threadID, connID, userID, expireAt); err != nil {
-		t.Fatalf("Put() error = %v", err)
+	if err := store.SaveConnection(context.Background(), threadID, connID, userID, expireAt); err != nil {
+		t.Fatalf("SaveConnection() error = %v", err)
 	}
 
 	if aws.ToString(gotInput.TableName) != testConnectionsTable {
@@ -69,7 +69,7 @@ func TestDynamoStorePut(t *testing.T) {
 	}
 }
 
-func TestDynamoStoreListByThreadPagination(t *testing.T) {
+func TestDynamoStoreListActiveConnectionIDsByThreadIDPagination(t *testing.T) {
 	page := 0
 	ddb := &fakeDynamoAPI{
 		queryFn: func(_ context.Context, params *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
@@ -102,17 +102,17 @@ func TestDynamoStoreListByThreadPagination(t *testing.T) {
 	}
 
 	store := NewDynamoStore(testConnectionsTable, ddb)
-	got, err := store.ListByThread(context.Background(), "thread-1")
+	got, err := store.ListActiveConnectionIDsByThreadID(context.Background(), "thread-1")
 	if err != nil {
-		t.Fatalf("ListByThread() error = %v", err)
+		t.Fatalf("ListActiveConnectionIDsByThreadID() error = %v", err)
 	}
 	want := []string{"conn-1", "conn-2"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("ListByThread() = %v, want %v", got, want)
+		t.Fatalf("ListActiveConnectionIDsByThreadID() = %v, want %v", got, want)
 	}
 }
 
-func TestDynamoStoreDeleteByConnectionID(t *testing.T) {
+func TestDynamoStoreDeleteConnectionsByConnectionID(t *testing.T) {
 	t.Run("queries ConnectionIdIndex and deletes matching item", func(t *testing.T) {
 		var deletedThread, deletedConn string
 		ddb := &fakeDynamoAPI{
@@ -134,8 +134,8 @@ func TestDynamoStoreDeleteByConnectionID(t *testing.T) {
 		}
 
 		store := NewDynamoStore(testConnectionsTable, ddb)
-		if err := store.DeleteByConnectionID(context.Background(), "conn-9"); err != nil {
-			t.Fatalf("DeleteByConnectionID() error = %v", err)
+		if err := store.DeleteConnectionsByConnectionID(context.Background(), "conn-9"); err != nil {
+			t.Fatalf("DeleteConnectionsByConnectionID() error = %v", err)
 		}
 		if deletedThread != "thread-9" || deletedConn != "conn-9" {
 			t.Fatalf("deleted (%q, %q), want (%q, %q)", deletedThread, deletedConn, "thread-9", "conn-9")
@@ -155,8 +155,8 @@ func TestDynamoStoreDeleteByConnectionID(t *testing.T) {
 		}
 
 		store := NewDynamoStore(testConnectionsTable, ddb)
-		if err := store.DeleteByConnectionID(context.Background(), "conn-missing"); err != nil {
-			t.Fatalf("DeleteByConnectionID() error = %v", err)
+		if err := store.DeleteConnectionsByConnectionID(context.Background(), "conn-missing"); err != nil {
+			t.Fatalf("DeleteConnectionsByConnectionID() error = %v", err)
 		}
 		if deleteCalled {
 			t.Fatalf("DeleteItem should not be called when GSI returns no items")

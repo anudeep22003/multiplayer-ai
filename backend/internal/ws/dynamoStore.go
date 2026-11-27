@@ -50,9 +50,9 @@ func NewDynamoStore(tableName string, ddb DynamoAPI) *DynamoStore {
 	}
 }
 
-// Put writes a WebSocket connection record with a DynamoDB TTL (expireAt as
-// Unix epoch seconds stored as a Number attribute).
-func (s *DynamoStore) Put(ctx context.Context, threadID, connectionID, userID string, expireAt int64) error {
+// SaveConnection writes a WebSocket connection record with a DynamoDB TTL
+// (expireAt as Unix epoch seconds stored as a Number attribute).
+func (s *DynamoStore) SaveConnection(ctx context.Context, threadID, connectionID, userID string, expireAt int64) error {
 	_, err := s.ddb.PutItem(ctx, &dynamodb.PutItemInput{
 		TableName: aws.String(s.tableName),
 		Item: map[string]ddbtypes.AttributeValue{
@@ -68,8 +68,9 @@ func (s *DynamoStore) Put(ctx context.Context, threadID, connectionID, userID st
 	return nil
 }
 
-// ListByThread returns all active connectionIds subscribed to threadID.
-func (s *DynamoStore) ListByThread(ctx context.Context, threadID string) ([]string, error) {
+// ListActiveConnectionIDsByThreadID returns all active WebSocket connectionIds
+// subscribed to threadID.
+func (s *DynamoStore) ListActiveConnectionIDsByThreadID(ctx context.Context, threadID string) ([]string, error) {
 	var (
 		connIDs []string
 		lastKey map[string]ddbtypes.AttributeValue
@@ -108,8 +109,8 @@ func (s *DynamoStore) ListByThread(ctx context.Context, threadID string) ([]stri
 	return connIDs, nil
 }
 
-// Delete removes a single (threadId, connectionId) record from the connections table.
-func (s *DynamoStore) Delete(ctx context.Context, threadID, connectionID string) error {
+// DeleteConnection removes a single (threadId, connectionId) record from the connections table.
+func (s *DynamoStore) DeleteConnection(ctx context.Context, threadID, connectionID string) error {
 	_, err := s.ddb.DeleteItem(ctx, &dynamodb.DeleteItemInput{
 		TableName: aws.String(s.tableName),
 		Key: map[string]ddbtypes.AttributeValue{
@@ -123,9 +124,9 @@ func (s *DynamoStore) Delete(ctx context.Context, threadID, connectionID string)
 	return nil
 }
 
-// DeleteByConnectionID looks up threadId(s) via ConnectionIdIndex and deletes
-// each matching record. It is idempotent if the connection was already removed.
-func (s *DynamoStore) DeleteByConnectionID(ctx context.Context, connectionID string) error {
+// DeleteConnectionsByConnectionID looks up threadId(s) via ConnectionIdIndex and
+// deletes each matching record. It is idempotent if the connection was already removed.
+func (s *DynamoStore) DeleteConnectionsByConnectionID(ctx context.Context, connectionID string) error {
 	var (
 		threadIDs []string
 		lastKey   map[string]ddbtypes.AttributeValue
@@ -160,7 +161,7 @@ func (s *DynamoStore) DeleteByConnectionID(ctx context.Context, connectionID str
 	}
 
 	for _, threadID := range threadIDs {
-		if err := s.Delete(ctx, threadID, connectionID); err != nil {
+		if err := s.DeleteConnection(ctx, threadID, connectionID); err != nil {
 			return err
 		}
 	}

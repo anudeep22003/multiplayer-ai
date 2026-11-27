@@ -20,8 +20,8 @@ const (
 
 // ThreadConnectionStore is the narrow connection storage interface consumed by APIGWBroadcaster.
 type ThreadConnectionStore interface {
-	ListByThread(ctx context.Context, threadID string) ([]string, error)
-	Delete(ctx context.Context, threadID, connectionID string) error
+	ListActiveConnectionIDsByThreadID(ctx context.Context, threadID string) ([]string, error)
+	DeleteConnection(ctx context.Context, threadID, connectionID string) error
 }
 
 // ConnectionPoster is the narrow AWS API Gateway Management API interface
@@ -55,7 +55,7 @@ func NewAPIGWBroadcaster(store ThreadConnectionStore, apigw ConnectionPoster) *A
 // concurrently. Stale sockets returning HTTP 410 GoneException are lazily deleted.
 // Individual socket failures are logged without aborting remaining deliveries.
 func (b *APIGWBroadcaster) BroadcastToThread(ctx context.Context, threadID string, payload []byte) error {
-	connIDs, err := b.store.ListByThread(ctx, threadID)
+	connIDs, err := b.store.ListActiveConnectionIDsByThreadID(ctx, threadID)
 	if err != nil {
 		return err
 	}
@@ -97,7 +97,7 @@ func (b *APIGWBroadcaster) deliverOne(ctx context.Context, threadID, connectionI
 		cleanupCtx, cleanupCancel := context.WithTimeout(ctx, b.cleanupTimeout)
 		defer cleanupCancel()
 
-		if delErr := b.store.Delete(cleanupCtx, threadID, connectionID); delErr != nil {
+		if delErr := b.store.DeleteConnection(cleanupCtx, threadID, connectionID); delErr != nil {
 			slog.Error("cleanup stale ws connection failed",
 				"threadId", threadID,
 				"connectionId", connectionID,

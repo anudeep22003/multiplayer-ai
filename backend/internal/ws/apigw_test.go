@@ -20,11 +20,11 @@ type stubThreadConnectionStore struct {
 	delErr  error
 }
 
-func (s *stubThreadConnectionStore) ListByThread(_ context.Context, _ string) ([]string, error) {
+func (s *stubThreadConnectionStore) ListActiveConnectionIDsByThreadID(_ context.Context, _ string) ([]string, error) {
 	return s.connIDs, s.listErr
 }
 
-func (s *stubThreadConnectionStore) Delete(_ context.Context, threadID, connectionID string) error {
+func (s *stubThreadConnectionStore) DeleteConnection(_ context.Context, threadID, connectionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.deleted = append(s.deleted, [2]string{threadID, connectionID})

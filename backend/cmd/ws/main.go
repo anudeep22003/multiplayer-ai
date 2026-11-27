@@ -28,7 +28,7 @@ const (
 	queryParamUserID   = "userId"
 )
 
-func newHandler(lifecycle *ws.Lifecycle) func(context.Context, events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error) {
+func newHandler(hooks *ws.ConnectionHooks) func(context.Context, events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error) {
 	return func(ctx context.Context, req events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error) {
 		route := req.RequestContext.RouteKey
 		connID := req.RequestContext.ConnectionID
@@ -42,7 +42,7 @@ func newHandler(lifecycle *ws.Lifecycle) func(context.Context, events.APIGateway
 		case routeConnect:
 			threadID := req.QueryStringParameters[queryParamThreadID]
 			userID := req.QueryStringParameters[queryParamUserID]
-			if err := lifecycle.Connect(ctx, connID, threadID, userID); err != nil {
+			if err := hooks.OnConnect(ctx, connID, threadID, userID); err != nil {
 				switch {
 				case errors.Is(err, ws.ErrUnauthorized):
 					return events.APIGatewayProxyResponse{StatusCode: http.StatusUnauthorized}, nil
@@ -56,7 +56,7 @@ func newHandler(lifecycle *ws.Lifecycle) func(context.Context, events.APIGateway
 			return events.APIGatewayProxyResponse{StatusCode: http.StatusOK}, nil
 
 		case routeDisconnect:
-			if err := lifecycle.Disconnect(ctx, connID); err != nil {
+			if err := hooks.OnDisconnect(ctx, connID); err != nil {
 				slog.Error("ws disconnect failed", "connId", connID, "err", err)
 			}
 			return events.APIGatewayProxyResponse{StatusCode: http.StatusOK}, nil
@@ -98,7 +98,7 @@ func main() {
 
 	ddbClient := dynamodb.NewFromConfig(awsCfg)
 	connStore := ws.NewDynamoStore(cfg.ConnectionsTable, ddbClient)
-	lifecycle := ws.NewLifecycle(connStore, db.New(pool))
+	hooks := ws.NewConnectionHooks(connStore, db.New(pool))
 
-	lambda.Start(newHandler(lifecycle))
+	lambda.Start(newHandler(hooks))
 }
