@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const broadcastTimeout = 2 * time.Second
+const broadcastTimeout = 5 * time.Second
 
 type messageCreatedEvent struct {
 	Type     string  `json:"type"`
