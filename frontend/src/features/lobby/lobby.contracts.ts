@@ -5,8 +5,10 @@
  * derived capability flag, and command exposed by the Lobby feature:
  * - Dumb UI (`LobbySidebar`, `CreateThreadForm`) depends ONLY on `LobbyController`
  *   and view models—never on Axios, TanStack Query, or react-router.
- * - Orchestration (`useLobbyController`) implements `LobbyController` against
- *   `LobbyGateway` (injectable for tests without module mocking).
+ * - Pure projection (`deriveLobbyViewState` in `lobby.model.ts`) returns
+ *   `LobbyViewState`, enforcing compile-time conformance automatically.
+ * - Orchestration (`useLobbyController`) combines `LobbyViewState` with
+ *   `LobbyCommands` against `LobbyGateway` (injectable for tests).
  */
 
 export type ThreadId = string;
@@ -23,6 +25,7 @@ export interface Thread {
 }
 
 export interface LobbyGateway {
+  // COMMENT: signal had me a bit lost, can you name it abortSignal so it is explicit for a noob like me
   listThreads(signal?: AbortSignal): Promise<ReadonlyArray<Thread>>;
   createThread(title?: string): Promise<Thread>;
 }
@@ -44,8 +47,8 @@ export type CreateThreadState =
   | { readonly status: "creating" }
   | { readonly status: "failed"; readonly message: string };
 
-export interface LobbyController {
-  // --- READ ENDPOINTS (Selectors / Derived State) ---
+/** Derived read-only view model & capability flags produced by `deriveLobbyViewState`. */
+export interface LobbyViewState {
   readonly threads: ReadonlyArray<ThreadSummaryViewModel>;
   readonly activeThreadId: ThreadId | null;
   readonly loadState: LobbyLoadState;
@@ -54,8 +57,10 @@ export interface LobbyController {
   // Explicit UI capability flags (Derived from state — UI never guesses)
   readonly canCreateThread: boolean;
   readonly isEmpty: boolean;
+}
 
-  // --- WRITE ENDPOINTS (User Intents / Commands) ---
+/** Semantic user intents / commands exposed by `useLobbyController`. */
+export interface LobbyCommands {
   selectThread(threadId: ThreadId): void;
   /** Resolves `true` on success so forms clear drafts without a useEffect. */
   createThread(title?: string): Promise<boolean>;
@@ -63,3 +68,5 @@ export interface LobbyController {
   retryLoadThreads(): void;
   clearCreateError(): void;
 }
+
+export type LobbyController = LobbyViewState & LobbyCommands;

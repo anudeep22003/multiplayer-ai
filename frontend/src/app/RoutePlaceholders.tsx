@@ -8,10 +8,17 @@
 import { useParams } from "react-router";
 
 export function WorkspaceEmptyPane() {
-  // TODO(phase-2): Polished empty workspace state.
   return (
-    <section className="grid flex-1 place-items-center p-6 text-center text-sm text-muted-foreground">
-      <p>Select a thread from the sidebar or create a new one.</p>
+    <section className="grid flex-1 place-items-center p-6 text-center">
+      <div className="max-w-sm space-y-2">
+        <h2 className="text-lg font-semibold tracking-tight">
+          Welcome to Multiplayer AI
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          Select a thread from the sidebar, create a new one, or join using an
+          invite link.
+        </p>
+      </div>
     </section>
   );
 }
@@ -21,10 +28,17 @@ export function ThreadRoomPlaceholder() {
 
   // TODO(slice-3): Replace with ThreadRoom + useThreadRoomController.
   return (
-    <section className="grid flex-1 place-items-center p-6 text-center text-sm text-muted-foreground">
-      <p>
-        Thread room placeholder for {threadId ?? "unknown thread"} (Slice 3)
-      </p>
+    <section className="grid flex-1 place-items-center p-6 text-center">
+      <div className="max-w-sm space-y-2">
+        <h2 className="text-base font-semibold tracking-tight">Thread Room</h2>
+        <p className="text-sm text-muted-foreground">
+          Thread room placeholder for{" "}
+          <span className="font-mono text-xs text-foreground">
+            {threadId ?? "unknown thread"}
+          </span>{" "}
+          (Slice 3)
+        </p>
+      </div>
     </section>
   );
 }
@@ -34,11 +48,14 @@ export function JoinThreadPlaceholder() {
 
   // TODO(slice-2): Replace with JoinThread + useJoinThreadController.
   return (
-    <section className="grid flex-1 place-items-center p-6 text-center text-sm text-muted-foreground">
-      <p>
-        Join thread placeholder
-        {inviteToken ? ` (prefilled token: ${inviteToken})` : ""} (Slice 2)
-      </p>
+    <section className="grid flex-1 place-items-center p-6 text-center">
+      <div className="max-w-sm space-y-2">
+        <h2 className="text-base font-semibold tracking-tight">Join Thread</h2>
+        <p className="text-sm text-muted-foreground">
+          Join thread placeholder
+          {inviteToken ? ` (prefilled token: ${inviteToken})` : ""} (Slice 2)
+        </p>
+      </div>
     </section>
   );
 }

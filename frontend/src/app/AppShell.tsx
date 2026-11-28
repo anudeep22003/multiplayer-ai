@@ -1,17 +1,20 @@
 /**
  * Authenticated Workspace Shell layout (`/` parent route).
  *
- * Responsibilities:
- * - Call `useLobbyController(session.userId, lobbyGateway)` at the shell level
- *   so Lobby state persists across route transitions (`/`, `/t/:threadId`, `/j`).
- * - Render persistent `<LobbySidebar />` (collapsible drawer on mobile) next to
- *   the active route `<Outlet />`.
- * - Accept optional `lobbyGateway` so browser tests can inject a fake gateway
- *   directly without a heavy provider wrapper.
+ * Abstraction purpose:
+ * - Instantiates `useLobbyController` once at the persistent layout boundary so
+ *   sidebar state survives route transitions (`/`, `/t/:threadId`, `/j`).
+ * - Accepts an optional `lobbyGateway` prop to enable clean dependency injection
+ *   in Chromium browser tests without module mocking or a premature DI provider.
  */
 
+import { Menu, X } from "lucide-react";
+import { useState } from "react";
 import { Outlet } from "react-router";
+import { Button } from "@/components/ui/button";
+import { LobbySidebar } from "@/features/lobby/LobbySidebar";
 import type { LobbyGateway } from "@/features/lobby/lobby.contracts";
+import { useLobbyController } from "@/features/lobby/lobby.controller";
 import type { Session } from "@/features/login/session";
 
 export interface AppShellProps {
@@ -20,14 +23,68 @@ export interface AppShellProps {
   readonly lobbyGateway?: LobbyGateway;
 }
 
-export function AppShell(_props: AppShellProps) {
-  // TODO(phase-2):
-  // 1. Instantiate useLobbyController(session.userId, lobbyGateway).
-  // 2. Manage local responsive mobile sidebar open/closed state.
-  // 3. Render <LobbySidebar /> beside <main><Outlet /></main>.
+export function AppShell({ session, onLogout, lobbyGateway }: AppShellProps) {
+  const lobby = useLobbyController(session.userId, lobbyGateway);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
   return (
-    <div className="flex h-svh bg-background text-foreground">
-      <main className="flex flex-1 flex-col">
+    <div className="flex h-svh flex-col bg-background text-foreground md:flex-row">
+      {/* Compact mobile top bar; hidden at md+ where the persistent sidebar is visible. */}
+      <header className="flex h-12 shrink-0 items-center gap-3 border-b bg-card px-3 md:hidden">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Open threads menu"
+          onClick={() => setMobileNavOpen(true)}
+        >
+          <Menu className="size-4" />
+        </Button>
+        <span className="text-sm font-semibold tracking-tight">
+          Multiplayer AI
+        </span>
+      </header>
+
+      {/* Persistent desktop sidebar */}
+      <div className="hidden h-full md:block">
+        <LobbySidebar
+          controller={lobby}
+          username={session.username}
+          onLogout={onLogout}
+        />
+      </div>
+
+      {/* Conditional mobile drawer — mounted only when open to avoid duplicate landmarks in the DOM. */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-40 flex md:hidden">
+          <div className="relative z-10 flex h-full">
+            <LobbySidebar
+              controller={lobby}
+              username={session.username}
+              onLogout={onLogout}
+              onNavigate={() => setMobileNavOpen(false)}
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon"
+              aria-label="Close threads menu"
+              className="m-2"
+              onClick={() => setMobileNavOpen(false)}
+            >
+              <X className="size-4" />
+            </Button>
+          </div>
+          <button
+            type="button"
+            aria-label="Close threads menu backdrop"
+            className="fixed inset-0 bg-foreground/20 backdrop-blur-[1px]"
+            onClick={() => setMobileNavOpen(false)}
+          />
+        </div>
+      )}
+
+      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <Outlet />
       </main>
     </div>

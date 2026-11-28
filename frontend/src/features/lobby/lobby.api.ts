@@ -7,8 +7,12 @@
  * - POST /threads -> 201 Thread                ({ title?: string })
  */
 
+import axios from "axios";
 import { z } from "zod";
+import { ApiError, api, toApiError } from "@/api/client";
 import type { LobbyGateway, Thread, UserId } from "./lobby.contracts";
+
+const THREADS_ROUTE = "/threads";
 
 export const ThreadSchema = z.object({
   id: z.string().min(1),
@@ -23,41 +27,98 @@ export const ListThreadsResponseSchema = z.object({
   threads: z.array(ThreadSchema),
 });
 
+/** Centralized TanStack Query keys scoped by userId to prevent cross-user cache leaks. */
 export const lobbyQueryKeys = {
   all: ["threads"] as const,
   list: (userId: UserId) => ["threads", "list", userId] as const,
 };
 
 /** Validates a raw payload as a `Thread`; throws `ApiError("invalid_response")` on mismatch. */
-export function parseThread(_data: unknown): Thread {
-  throw new Error("Not implemented: parseThread");
+export function parseThread(data: unknown): Thread {
+  const parsed = ThreadSchema.safeParse(data);
+  if (!parsed.success) {
+    throw new ApiError(
+      "invalid_response",
+      "The threads service returned an invalid thread response.",
+    );
+  }
+
+  return parsed.data;
 }
 
 /** Validates a raw payload as `{ threads: Thread[] }`; throws `ApiError("invalid_response")` on mismatch. */
-export function parseThreadList(_data: unknown): ReadonlyArray<Thread> {
-  throw new Error("Not implemented: parseThreadList");
+export function parseThreadList(data: unknown): ReadonlyArray<Thread> {
+  const parsed = ListThreadsResponseSchema.safeParse(data);
+  if (!parsed.success) {
+    throw new ApiError(
+      "invalid_response",
+      "The threads service returned an invalid thread list.",
+    );
+  }
+
+  return parsed.data.threads;
+}
+
+function compareThreadsDesc(a: Thread, b: Thread): number {
+  // Compare epoch millis rather than raw strings so RFC3339 timestamps with different
+  // fractional-second precision (e.g. `.5Z` vs `.500000Z`) still sort accurately.
+  const timeA = Date.parse(a.updatedAt);
+  const timeB = Date.parse(b.updatedAt);
+
+  if (!Number.isNaN(timeA) && !Number.isNaN(timeB) && timeA !== timeB) {
+    return timeB - timeA;
+  }
+
+  if (a.updatedAt !== b.updatedAt) {
+    return b.updatedAt.localeCompare(a.updatedAt);
+  }
+
+  // Deterministic tie-breaker when two threads share the same timestamp.
+  return a.id.localeCompare(b.id);
 }
 
 /**
- * Pure TanStack Query cache helper: inserts or replaces `incoming` by `id` and
- * returns threads ordered by `updatedAt DESC` (tie-broken by `id`).
+ * Pure TanStack Query cache projection: returns a new array with `incoming` inserted
+ * or replacing an existing record with the same `id`, sorted by `updatedAt DESC`.
+ * Returning a new array reference ensures TanStack Query notifies subscribers.
  */
 export function upsertThreadInList(
-  _existing: ReadonlyArray<Thread> | undefined,
-  _incoming: Thread,
+  existing: ReadonlyArray<Thread> | undefined,
+  incoming: Thread,
 ): ReadonlyArray<Thread> {
-  throw new Error("Not implemented: upsertThreadInList");
+  const withoutIncoming = (existing ?? []).filter(
+    (thread) => thread.id !== incoming.id,
+  );
+
+  return [incoming, ...withoutIncoming].sort(compareThreadsDesc);
 }
 
 /** Production HTTP implementation of `LobbyGateway` backed by `src/api/client.ts`. */
 export const lobbyApi: LobbyGateway = {
-  async listThreads(_signal?: AbortSignal): Promise<ReadonlyArray<Thread>> {
-    // TODO(phase-2): GET /threads with AbortSignal, parseThreadList, toApiError.
-    throw new Error("Not implemented: lobbyApi.listThreads");
+  async listThreads(signal?: AbortSignal): Promise<ReadonlyArray<Thread>> {
+    try {
+      // Forward TanStack Query's AbortSignal so unmounted/superseded fetches cancel cleanly.
+      const { data } = await api.get<unknown>(THREADS_ROUTE, { signal });
+      return parseThreadList(data);
+    } catch (cause) {
+      // Re-throw cancellations untouched so TanStack Query treats them as aborted, not failed.
+      if (axios.isCancel(cause)) {
+        throw cause;
+      }
+
+      throw toApiError(cause, "Could not load your threads.");
+    }
   },
 
-  async createThread(_title?: string): Promise<Thread> {
-    // TODO(phase-2): POST /threads with { title } (or {} when blank), parseThread, toApiError.
-    throw new Error("Not implemented: lobbyApi.createThread");
+  async createThread(title?: string): Promise<Thread> {
+    const trimmedTitle = title?.trim();
+    const payload = trimmedTitle ? { title: trimmedTitle } : {};
+
+    try {
+      const { data } = await api.post<unknown>(THREADS_ROUTE, payload);
+      return parseThread(data);
+    } catch (cause) {
+      throw toApiError(cause, "Could not create thread.");
+    }
   },
 };
