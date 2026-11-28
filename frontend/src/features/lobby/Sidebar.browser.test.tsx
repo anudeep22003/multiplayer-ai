@@ -18,7 +18,7 @@ import {
   WorkspaceEmptyPane,
 } from "@/app/RoutePlaceholders";
 import { ThemeProvider } from "@/features/theme/theme-provider";
-import type { LobbyGateway, Thread } from "./lobby.contracts";
+import type { LobbyGateway, Thread } from "./contracts";
 
 const TEST_SESSION = { userId: "user-1", username: "alice" } as const;
 
@@ -75,7 +75,7 @@ function renderLobbyApp(
   );
 }
 
-describe("LobbySidebar (browser)", () => {
+describe("Lobby Sidebar (browser)", () => {
   it("renders loading state then lists threads returned by LobbyGateway", async () => {
     let resolveThreads!: (threads: ReadonlyArray<Thread>) => void;
     const deferred = new Promise<ReadonlyArray<Thread>>((resolve) => {

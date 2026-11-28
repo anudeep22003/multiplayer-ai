@@ -10,7 +10,7 @@
 import axios from "axios";
 import { z } from "zod";
 import { ApiError, api, toApiError } from "@/api/client";
-import type { LobbyGateway, Thread, UserId } from "./lobby.contracts";
+import type { LobbyGateway, Thread, UserId } from "./contracts";
 
 const THREADS_ROUTE = "/threads";
 
@@ -95,10 +95,12 @@ export function upsertThreadInList(
 
 /** Production HTTP implementation of `LobbyGateway` backed by `src/api/client.ts`. */
 export const lobbyApi: LobbyGateway = {
-  async listThreads(signal?: AbortSignal): Promise<ReadonlyArray<Thread>> {
+  async listThreads(abortSignal?: AbortSignal): Promise<ReadonlyArray<Thread>> {
     try {
       // Forward TanStack Query's AbortSignal so unmounted/superseded fetches cancel cleanly.
-      const { data } = await api.get<unknown>(THREADS_ROUTE, { signal });
+      const { data } = await api.get<unknown>(THREADS_ROUTE, {
+        signal: abortSignal,
+      });
       return parseThreadList(data);
     } catch (cause) {
       // Re-throw cancellations untouched so TanStack Query treats them as aborted, not failed.

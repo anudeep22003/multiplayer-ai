@@ -4,6 +4,8 @@
  * Abstraction purpose:
  * - Instantiates `useLobbyController` once at the persistent layout boundary so
  *   sidebar state survives route transitions (`/`, `/t/:threadId`, `/j`).
+ * - Passes `onNavigate` into `useLobbyController` so navigation actions close the
+ *   mobile drawer automatically without adding wrapper callbacks inside `Sidebar`.
  * - Accepts an optional `lobbyGateway` prop to enable clean dependency injection
  *   in Chromium browser tests without module mocking or a premature DI provider.
  */
@@ -12,9 +14,9 @@ import { Menu, X } from "lucide-react";
 import { useState } from "react";
 import { Outlet } from "react-router";
 import { Button } from "@/components/ui/button";
-import { LobbySidebar } from "@/features/lobby/LobbySidebar";
-import type { LobbyGateway } from "@/features/lobby/lobby.contracts";
-import { useLobbyController } from "@/features/lobby/lobby.controller";
+import type { LobbyGateway } from "@/features/lobby/contracts";
+import { Sidebar } from "@/features/lobby/Sidebar";
+import { useLobbyController } from "@/features/lobby/useLobbyController";
 import type { Session } from "@/features/login/session";
 
 export interface AppShellProps {
@@ -24,8 +26,11 @@ export interface AppShellProps {
 }
 
 export function AppShell({ session, onLogout, lobbyGateway }: AppShellProps) {
-  const lobby = useLobbyController(session.userId, lobbyGateway);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const lobby = useLobbyController(session.userId, {
+    gateway: lobbyGateway,
+    onNavigate: () => setMobileNavOpen(false),
+  });
 
   return (
     <div className="flex h-svh flex-col bg-background text-foreground md:flex-row">
@@ -47,7 +52,7 @@ export function AppShell({ session, onLogout, lobbyGateway }: AppShellProps) {
 
       {/* Persistent desktop sidebar */}
       <div className="hidden h-full md:block">
-        <LobbySidebar
+        <Sidebar
           controller={lobby}
           username={session.username}
           onLogout={onLogout}
@@ -58,11 +63,10 @@ export function AppShell({ session, onLogout, lobbyGateway }: AppShellProps) {
       {mobileNavOpen && (
         <div className="fixed inset-0 z-40 flex md:hidden">
           <div className="relative z-10 flex h-full">
-            <LobbySidebar
+            <Sidebar
               controller={lobby}
               username={session.username}
               onLogout={onLogout}
-              onNavigate={() => setMobileNavOpen(false)}
             />
             <Button
               type="button"

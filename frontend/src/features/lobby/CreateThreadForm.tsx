@@ -9,7 +9,7 @@ import { Plus } from "lucide-react";
 import { type SubmitEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { CreateThreadState } from "./lobby.contracts";
+import type { CreateThreadState } from "./contracts";
 
 export interface CreateThreadFormProps {
   readonly createState: CreateThreadState;

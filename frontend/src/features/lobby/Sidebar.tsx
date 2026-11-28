@@ -10,41 +10,15 @@ import { Button } from "@/components/ui/button";
 import { ModeToggle } from "@/features/theme/mode-toggle";
 import { cn } from "@/lib/utils";
 import { CreateThreadForm } from "./CreateThreadForm";
-import type { LobbyController } from "./lobby.contracts";
+import type { LobbyController } from "./contracts";
 
-export interface LobbySidebarProps {
+export interface SidebarProps {
   readonly controller: LobbyController;
   readonly username: string;
   readonly onLogout: () => void;
-  readonly onNavigate?: () => void;
 }
 
-export function LobbySidebar({
-  controller,
-  username,
-  onLogout,
-  onNavigate,
-}: LobbySidebarProps) {
-  // COMMENT: why are we creating a thin function on top of the controller function? None of that should be happening on the comment, that should be happening on the hook. A simple functions should flow into the hook. 
-  async function handleCreateThread(title: string): Promise<boolean> {
-    const created = await controller.createThread(title);
-    if (created) {
-      onNavigate?.();
-    }
-
-    return created;
-  }
-
-  function handleSelectThread(threadId: string) {
-    controller.selectThread(threadId);
-    onNavigate?.();
-  }
-
-  function handleOpenJoin() {
-    controller.openJoinThread();
-    onNavigate?.();
-  }
-
+export function Sidebar({ controller, username, onLogout }: SidebarProps) {
   function renderThreadList() {
     if (controller.loadState.status === "loading") {
       return (
@@ -93,7 +67,7 @@ export function LobbySidebar({
               // `aria-current="page"` exposes active-route state semantically to
               // assistive tech and Playwright role/attribute assertions.
               aria-current={thread.isActive ? "page" : undefined}
-              onClick={() => handleSelectThread(thread.id)}
+              onClick={() => controller.selectThread(thread.id)}
               className={cn(
                 "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm transition-colors",
                 thread.isActive
@@ -125,7 +99,7 @@ export function LobbySidebar({
         <CreateThreadForm
           createState={controller.createState}
           canCreate={controller.canCreateThread}
-          onCreate={handleCreateThread}
+          onCreate={controller.createThread}
           onEdit={controller.clearCreateError}
         />
 
@@ -134,7 +108,7 @@ export function LobbySidebar({
           variant="outline"
           size="sm"
           className="w-full justify-start"
-          onClick={handleOpenJoin}
+          onClick={controller.openJoinThread}
         >
           <UserPlus className="size-4" />
           Join thread

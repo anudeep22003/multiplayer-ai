@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
-import { parseThread, parseThreadList, upsertThreadInList } from "./lobby.api";
-import type { Thread } from "./lobby.contracts";
+import { parseThread, parseThreadList, upsertThreadInList } from "./api";
+import type { Thread } from "./contracts";
 
 function makeThread(overrides: Partial<Thread> = {}): Thread {
   return {
@@ -15,7 +15,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
   };
 }
 
-describe("lobby.api", () => {
+describe("lobby api", () => {
   it("parseThread accepts a valid backend thread payload", () => {
     const raw = makeThread();
 
