@@ -2,4 +2,4 @@
 /node_modules/
 sst-env.d.ts
 
-ai_docs/**
+**/ai_docs/**
