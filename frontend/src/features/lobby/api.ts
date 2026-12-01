@@ -1,6 +1,6 @@
 /**
  * Lobby feature data boundary — Zod validation, REST gateway, query keys, and
- * pure cache projection helper (colocated until shared by another feature).
+ * pure cache projection helpers.
  *
  * Matches backend Go handlers in `backend/internal/handlers/threads/handler.go`:
  * - GET  /threads -> 200 { threads: Thread[] } (ordered by updatedAt DESC)
@@ -10,18 +10,16 @@
 import axios from "axios";
 import { z } from "zod";
 import { ApiError, api, toApiError } from "@/api/client";
-import type { LobbyGateway, Thread, UserId } from "./contracts";
+import {
+  parseThread,
+  type Thread,
+  type ThreadId,
+  ThreadSchema,
+  type UserId,
+} from "@/domain/thread";
+import type { LobbyGateway } from "./contracts";
 
 const THREADS_ROUTE = "/threads";
-
-export const ThreadSchema = z.object({
-  id: z.string().min(1),
-  title: z.string(),
-  inviteToken: z.string().min(1),
-  createdBy: z.string().min(1),
-  createdAt: z.string().min(1),
-  updatedAt: z.string().min(1),
-});
 
 export const ListThreadsResponseSchema = z.object({
   threads: z.array(ThreadSchema),
@@ -32,19 +30,6 @@ export const lobbyQueryKeys = {
   all: ["threads"] as const,
   list: (userId: UserId) => ["threads", "list", userId] as const,
 };
-
-/** Validates a raw payload as a `Thread`; throws `ApiError("invalid_response")` on mismatch. */
-export function parseThread(data: unknown): Thread {
-  const parsed = ThreadSchema.safeParse(data);
-  if (!parsed.success) {
-    throw new ApiError(
-      "invalid_response",
-      "The threads service returned an invalid thread response.",
-    );
-  }
-
-  return parsed.data;
-}
 
 /** Validates a raw payload as `{ threads: Thread[] }`; throws `ApiError("invalid_response")` on mismatch. */
 export function parseThreadList(data: unknown): ReadonlyArray<Thread> {
@@ -91,6 +76,28 @@ export function upsertThreadInList(
   );
 
   return [incoming, ...withoutIncoming].sort(compareThreadsDesc);
+}
+
+/**
+ * Pure TanStack Query cache projection: updates `threadId`'s `updatedAt` timestamp
+ * and re-sorts the sidebar list descending so active threads float to the top
+ * without refetching GET /threads.
+ */
+export function bumpThreadActivity(
+  existing: ReadonlyArray<Thread> | undefined,
+  threadId: ThreadId,
+  updatedAt: string,
+): ReadonlyArray<Thread> | undefined {
+  if (!existing) {
+    return existing;
+  }
+
+  const target = existing.find((thread) => thread.id === threadId);
+  if (!target) {
+    return existing;
+  }
+
+  return upsertThreadInList(existing, { ...target, updatedAt });
 }
 
 /** Production HTTP implementation of `LobbyGateway` backed by `src/api/client.ts`. */

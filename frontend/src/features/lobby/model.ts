@@ -6,13 +6,11 @@
  */
 
 import { ApiError } from "@/api/client";
+import type { AsyncRequestStatus, Thread, ThreadId } from "@/domain/thread";
 import type {
-  AsyncRequestStatus,
   CreateThreadState,
   LobbyLoadState,
   LobbySelectors,
-  Thread,
-  ThreadId,
   ThreadSummaryViewModel,
 } from "./contracts";
 

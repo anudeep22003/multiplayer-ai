@@ -11,14 +11,9 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMatch, useNavigate } from "react-router";
+import type { Thread, ThreadId, UserId } from "@/domain/thread";
 import { lobbyApi, lobbyQueryKeys, upsertThreadInList } from "./api";
-import type {
-  LobbyController,
-  LobbyGateway,
-  Thread,
-  ThreadId,
-  UserId,
-} from "./contracts";
+import type { LobbyController, LobbyGateway } from "./contracts";
 import {
   selectCreateThreadState,
   selectLobbyLoadState,
@@ -100,16 +95,26 @@ export function useLobbyController(
     }
   }
 
+  const rawThreads = threadsQuery.data ?? [];
   const loadState = selectLobbyLoadState(threadsQuery);
   const createState = selectCreateThreadState(createMutation);
-  const threads = selectThreadSummaries(
-    threadsQuery.data ?? [],
-    activeThreadId,
-  );
+  const threads = selectThreadSummaries(rawThreads, activeThreadId);
+  const matchedThread =
+    activeThreadId === null
+      ? null
+      : (rawThreads.find((thread) => thread.id === activeThreadId) ?? null);
+  const activeThread = matchedThread
+    ? {
+        id: matchedThread.id,
+        title: matchedThread.title,
+        inviteToken: matchedThread.inviteToken,
+      }
+    : null;
 
   return {
     threads,
     activeThreadId,
+    activeThread,
     loadState,
     createState,
     canCreateThread: createState.status !== "creating",

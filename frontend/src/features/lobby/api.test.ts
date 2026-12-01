@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
-import { parseThread, parseThreadList, upsertThreadInList } from "./api";
-import type { Thread } from "./contracts";
+import type { Thread } from "@/domain/thread";
+import { bumpThreadActivity, parseThreadList, upsertThreadInList } from "./api";
 
 function makeThread(overrides: Partial<Thread> = {}): Thread {
   return {
@@ -16,23 +16,6 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
 }
 
 describe("lobby api", () => {
-  it("parseThread accepts a valid backend thread payload", () => {
-    const raw = makeThread();
-
-    expect(parseThread(raw)).toEqual(raw);
-  });
-
-  it("parseThread throws ApiError(invalid_response) for invalid payloads", () => {
-    expect(() => parseThread({ id: "thread-1" })).toThrowError(ApiError);
-
-    try {
-      parseThread({ id: "thread-1" });
-    } catch (err) {
-      expect(err).toBeInstanceOf(ApiError);
-      expect((err as ApiError).code).toBe("invalid_response");
-    }
-  });
-
   it("parseThreadList accepts empty and populated { threads } payloads", () => {
     expect(parseThreadList({ threads: [] })).toEqual([]);
 
@@ -76,5 +59,36 @@ describe("lobby api", () => {
     expect(result).toHaveLength(2);
     expect(result.map((t) => t.id)).toEqual(["t-1", "t-2"]);
     expect(result[0].title).toBe("Older (bumped)");
+  });
+
+  it("bumpThreadActivity moves the matching thread to the top without mutating others", () => {
+    const newer = makeThread({
+      id: "t-2",
+      updatedAt: "2026-11-28T10:00:00Z",
+    });
+    const older = makeThread({
+      id: "t-1",
+      updatedAt: "2026-11-28T09:00:00Z",
+    });
+
+    const bumped = bumpThreadActivity(
+      [newer, older],
+      "t-1",
+      "2026-11-28T12:00:00Z",
+    );
+
+    expect(bumped?.map((t) => t.id)).toEqual(["t-1", "t-2"]);
+    expect(bumped?.[0].updatedAt).toBe("2026-11-28T12:00:00Z");
+  });
+
+  it("bumpThreadActivity returns cache unchanged when undefined or thread is missing", () => {
+    const list = [makeThread({ id: "t-1" })];
+
+    expect(
+      bumpThreadActivity(undefined, "t-1", "2026-11-28T12:00:00Z"),
+    ).toBeUndefined();
+    expect(bumpThreadActivity(list, "t-unknown", "2026-11-28T12:00:00Z")).toBe(
+      list,
+    );
   });
 });

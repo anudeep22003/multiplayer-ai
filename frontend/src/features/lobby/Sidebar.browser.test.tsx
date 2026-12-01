@@ -17,8 +17,9 @@ import {
   ThreadRoomPlaceholder,
   WorkspaceEmptyPane,
 } from "@/app/RoutePlaceholders";
+import type { Thread } from "@/domain/thread";
 import { ThemeProvider } from "@/features/theme/theme-provider";
-import type { LobbyGateway, Thread } from "./contracts";
+import type { LobbyGateway } from "./contracts";
 
 const TEST_SESSION = { userId: "user-1", username: "alice" } as const;
 

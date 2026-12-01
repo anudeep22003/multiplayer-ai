@@ -1,8 +1,8 @@
 /**
- * Single source of truth for the Lobby feature contract (Slice 1).
+ * Single source of truth for the Lobby feature contract.
  *
- * Open this file to see every domain type, gateway method, selector signature,
- * read model, capability flag, and command exposed by the Lobby feature:
+ * Open this file to see every gateway method, selector signature, read model,
+ * capability flag, and command exposed by the Lobby feature:
  * - Dumb UI (`Sidebar`, `CreateThreadForm`) depends ONLY on `LobbyController`
  *   and view models—never on Axios, TanStack Query, or react-router.
  * - Pure selectors (`model.ts`) conform to `LobbySelectors` via a compile-time guard.
@@ -10,29 +10,16 @@
  *   `LobbyGateway` (injectable for tests).
  */
 
-export type ThreadId = string;
-export type UserId = string;
-export type InviteToken = string;
-
-export interface Thread {
-  readonly id: ThreadId;
-  readonly title: string;
-  readonly inviteToken: InviteToken;
-  readonly createdBy: UserId;
-  readonly createdAt: string; // ISO-8601
-  readonly updatedAt: string; // ISO-8601
-}
+import type {
+  AsyncRequestStatus,
+  InviteToken,
+  Thread,
+  ThreadId,
+} from "@/domain/thread";
 
 export interface LobbyGateway {
   listThreads(abortSignal?: AbortSignal): Promise<ReadonlyArray<Thread>>;
   createThread(title?: string): Promise<Thread>;
-}
-
-/** Minimal async request status slice (e.g. from TanStack Query `useQuery`/`useMutation`). */
-export interface AsyncRequestStatus {
-  readonly isPending: boolean;
-  readonly isError: boolean;
-  readonly error: unknown;
 }
 
 export interface ThreadSummaryViewModel {
@@ -40,6 +27,13 @@ export interface ThreadSummaryViewModel {
   readonly title: string;
   readonly updatedAt: string;
   readonly isActive: boolean;
+}
+
+/** Active thread metadata exposed for the workspace header (title + share token). */
+export interface ActiveThreadViewModel {
+  readonly id: ThreadId;
+  readonly title: string;
+  readonly inviteToken: InviteToken;
 }
 
 export type LobbyLoadState =
@@ -66,6 +60,7 @@ export interface LobbyController {
   // --- READ ENDPOINTS (Derived View State) ---
   readonly threads: ReadonlyArray<ThreadSummaryViewModel>;
   readonly activeThreadId: ThreadId | null;
+  readonly activeThread: ActiveThreadViewModel | null;
   readonly loadState: LobbyLoadState;
   readonly createState: CreateThreadState;
 

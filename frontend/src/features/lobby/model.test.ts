@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
-import type { AsyncRequestStatus, Thread } from "./contracts";
+import type { AsyncRequestStatus, Thread } from "@/domain/thread";
 import {
   selectCreateThreadState,
   selectLobbyLoadState,
