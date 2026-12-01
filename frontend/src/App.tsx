@@ -1,12 +1,10 @@
 import { Navigate, Route, Routes, useNavigate } from "react-router";
 import { useAppEventBus } from "@/app/AppRuntimeContext";
 import { AppShell } from "@/app/AppShell";
-import {
-  ThreadRoomPlaceholder,
-  WorkspaceEmptyPane,
-} from "@/app/RoutePlaceholders";
+import { WorkspaceEmptyPane } from "@/app/WorkspaceEmptyPane";
 import { LoginForm } from "@/features/login/LoginForm";
 import { useLogin } from "@/features/login/useLogin";
+import { RoomPage } from "@/features/room/RoomPage";
 
 export function App() {
   const { state, handleLogin, handleLogout, clearLoginError } = useLogin();
@@ -53,7 +51,10 @@ export function App() {
         }
       >
         <Route index element={<WorkspaceEmptyPane />} />
-        <Route path="t/:threadId" element={<ThreadRoomPlaceholder />} />
+        <Route
+          path="t/:threadId"
+          element={<RoomPage currentUserId={state.session.userId} />}
+        />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

@@ -3,32 +3,34 @@
  *
  * Abstraction purpose:
  * - Registered once in `src/app/runtime.ts` so Lobby reacts to cross-feature events
- *   without mounting subscriptions inside React lifecycles.
- * - Declares a concrete Go-style subscriber interface (`LobbyEventSubscriber`) so
- *   `features/lobby/` never imports sibling feature folders while remaining strictly
- *   compatible with the central generic `EventBus<AppEvent>`.
+ *   (`thread.joined`, `message.confirmed`) without mounting subscriptions inside React.
+ * - Subscribes via `EventSubscriber<LobbySubscribedEvent>` so `features/lobby/`
+ *   never imports sibling feature folders while remaining strictly type-checked
+ *   against the central `EventBus<AppEvent>`.
  */
 
 import type { QueryClient } from "@tanstack/react-query";
-import type { Thread, UserId } from "@/domain/thread";
-import { lobbyQueryKeys, upsertThreadInList } from "./api";
+import type { Thread, ThreadId, UserId } from "@/domain/thread";
+import type { EventSubscriber } from "@/lib/event-bus";
+import { bumpThreadActivity, lobbyQueryKeys, upsertThreadInList } from "./api";
 
-export type LobbySubscribedEvent = {
+export type LobbyJoinedEvent = {
   readonly type: "thread.joined";
   readonly thread: Thread;
 };
 
-// Concrete `on` signature (instead of Pick<EventBus<...>>) allows TypeScript to
-// instantiate `EventBus<AppEvent>.on` per event topic without generic variance conflicts.
-export interface LobbyEventSubscriber {
-  on(
-    type: "thread.joined",
-    handler: (event: LobbySubscribedEvent) => void,
-  ): () => void;
-}
+export type LobbyMessageConfirmedEvent = {
+  readonly type: "message.confirmed";
+  readonly threadId: ThreadId;
+  readonly message: { readonly createdAt: string };
+};
+
+export type LobbySubscribedEvent =
+  | LobbyJoinedEvent
+  | LobbyMessageConfirmedEvent;
 
 export function registerLobbyEvents(
-  eventBus: LobbyEventSubscriber,
+  eventBus: EventSubscriber<LobbySubscribedEvent>,
   queryClient: QueryClient,
   getUserId: () => UserId | null,
 ): () => void {
@@ -44,7 +46,23 @@ export function registerLobbyEvents(
     );
   });
 
+  const unsubscribeMessage = eventBus.on(
+    "message.confirmed",
+    ({ threadId, message }) => {
+      const userId = getUserId();
+      if (!userId) {
+        return;
+      }
+
+      queryClient.setQueryData<ReadonlyArray<Thread>>(
+        lobbyQueryKeys.list(userId),
+        (existing) => bumpThreadActivity(existing, threadId, message.createdAt),
+      );
+    },
+  );
+
   return () => {
     unsubscribeJoined();
+    unsubscribeMessage();
   };
 }

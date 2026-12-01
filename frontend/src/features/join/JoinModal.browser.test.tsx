@@ -10,11 +10,8 @@ import { render } from "vitest-browser-react";
 import { ApiError } from "@/api/client";
 import { AppRuntimeProvider } from "@/app/AppRuntimeContext";
 import { AppShell } from "@/app/AppShell";
-import {
-  ThreadRoomPlaceholder,
-  WorkspaceEmptyPane,
-} from "@/app/RoutePlaceholders";
 import { createAppRuntime } from "@/app/runtime";
+import { WorkspaceEmptyPane } from "@/app/WorkspaceEmptyPane";
 import type { Thread } from "@/domain/thread";
 import type { LobbyGateway } from "@/features/lobby/contracts";
 import { ThemeProvider } from "@/features/theme/theme-provider";
@@ -84,7 +81,7 @@ function renderJoinApp(options: {
                 }
               >
                 <Route index element={<WorkspaceEmptyPane />} />
-                <Route path="t/:threadId" element={<ThreadRoomPlaceholder />} />
+                <Route path="t/:threadId" element={<p>Thread room view</p>} />
               </Route>
             </Routes>
           </MemoryRouter>

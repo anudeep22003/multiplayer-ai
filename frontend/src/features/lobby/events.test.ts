@@ -44,12 +44,48 @@ describe("registerLobbyEvents", () => {
     queryClient.clear();
   });
 
-  it("ignores thread.joined when no user is signed in", () => {
+  it("bumps thread activity to the top on message.confirmed", () => {
+    const queryClient = new QueryClient();
+    const bus = createEventBus<LobbySubscribedEvent>();
+    const newer = makeThread({
+      id: "t-2",
+      updatedAt: "2026-12-01T10:00:00Z",
+    });
+    const older = makeThread({
+      id: "t-1",
+      updatedAt: "2026-12-01T09:00:00Z",
+    });
+
+    queryClient.setQueryData(lobbyQueryKeys.list("user-1"), [newer, older]);
+    const dispose = registerLobbyEvents(bus, queryClient, () => "user-1");
+
+    bus.emit({
+      type: "message.confirmed",
+      threadId: "t-1",
+      message: { createdAt: "2026-12-01T12:00:00Z" },
+    });
+
+    const cached = queryClient.getQueryData<ReadonlyArray<Thread>>(
+      lobbyQueryKeys.list("user-1"),
+    );
+    expect(cached?.map((t) => t.id)).toEqual(["t-1", "t-2"]);
+    expect(cached?.[0].updatedAt).toBe("2026-12-01T12:00:00Z");
+
+    dispose();
+    queryClient.clear();
+  });
+
+  it("ignores events when no user is signed in", () => {
     const queryClient = new QueryClient();
     const bus = createEventBus<LobbySubscribedEvent>();
     const dispose = registerLobbyEvents(bus, queryClient, () => null);
 
     bus.emit({ type: "thread.joined", thread: makeThread() });
+    bus.emit({
+      type: "message.confirmed",
+      threadId: "thread-1",
+      message: { createdAt: "2026-12-01T12:00:00Z" },
+    });
 
     expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
 

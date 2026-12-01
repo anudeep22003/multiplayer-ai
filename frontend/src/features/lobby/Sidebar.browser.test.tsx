@@ -7,22 +7,24 @@
  */
 
 import { QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter, Route, Routes, useParams } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { ApiError } from "@/api/client";
 import { AppRuntimeProvider } from "@/app/AppRuntimeContext";
 import { AppShell } from "@/app/AppShell";
-import {
-  ThreadRoomPlaceholder,
-  WorkspaceEmptyPane,
-} from "@/app/RoutePlaceholders";
 import { createAppRuntime } from "@/app/runtime";
+import { WorkspaceEmptyPane } from "@/app/WorkspaceEmptyPane";
 import type { Thread } from "@/domain/thread";
 import { ThemeProvider } from "@/features/theme/theme-provider";
 import type { LobbyGateway } from "./contracts";
 
 const TEST_SESSION = { userId: "user-1", username: "alice" } as const;
+
+function ThreadRouteProbe() {
+  const { threadId } = useParams();
+  return <p>Active thread route: {threadId}</p>;
+}
 
 function makeThread(overrides: Partial<Thread> = {}): Thread {
   return {
@@ -64,7 +66,7 @@ function renderLobbyApp(
                 }
               >
                 <Route index element={<WorkspaceEmptyPane />} />
-                <Route path="t/:threadId" element={<ThreadRoomPlaceholder />} />
+                <Route path="t/:threadId" element={<ThreadRouteProbe />} />
               </Route>
             </Routes>
           </MemoryRouter>
@@ -188,7 +190,7 @@ describe("Lobby Sidebar (browser)", () => {
       .toHaveAttribute("aria-current", "page");
     await expect.element(input).toHaveValue("");
     await expect
-      .element(screen.getByText(/Thread room placeholder for t-new/))
+      .element(screen.getByText("Active thread route: t-new"))
       .toBeVisible();
   });
 
@@ -243,7 +245,7 @@ describe("Lobby Sidebar (browser)", () => {
       .element(screen.getByRole("button", { name: "Share" }))
       .toBeVisible();
     await expect
-      .element(screen.getByText(/Thread room placeholder for t-2/))
+      .element(screen.getByText("Active thread route: t-2"))
       .toBeVisible();
   });
 });
