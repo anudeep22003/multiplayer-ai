@@ -80,11 +80,6 @@ export function useLobbyController(
     }
   }
 
-  function openJoinThread() {
-    navigate("/j");
-    onNavigate?.();
-  }
-
   function retryLoadThreads() {
     void threadsQuery.refetch();
   }
@@ -121,7 +116,6 @@ export function useLobbyController(
     isEmpty: loadState.status === "ready" && threads.length === 0,
     selectThread,
     createThread,
-    openJoinThread,
     retryLoadThreads,
     clearCreateError,
   };

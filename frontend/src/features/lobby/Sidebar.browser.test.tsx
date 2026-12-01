@@ -1,22 +1,23 @@
 /**
  * Playwright Chromium integration tests for the Lobby vertical slice.
  *
- * Mounts the real `AppShell` + `useLobbyController` + `QueryClient` + `MemoryRouter`
+ * Mounts the real `AppShell` + `useLobbyController` + `createAppRuntime` + `MemoryRouter`
  * against an injected fake `LobbyGateway`, verifying real DOM interactions, ARIA
  * semantics, and route transitions without mocking Axios or network globals.
  */
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { ApiError } from "@/api/client";
+import { AppRuntimeProvider } from "@/app/AppRuntimeContext";
 import { AppShell } from "@/app/AppShell";
 import {
-  JoinThreadPlaceholder,
   ThreadRoomPlaceholder,
   WorkspaceEmptyPane,
 } from "@/app/RoutePlaceholders";
+import { createAppRuntime } from "@/app/runtime";
 import type { Thread } from "@/domain/thread";
 import { ThemeProvider } from "@/features/theme/theme-provider";
 import type { LobbyGateway } from "./contracts";
@@ -27,7 +28,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
   return {
     id: "thread-1",
     title: "Sprint Planning",
-    inviteToken: "tok-1",
+    inviteToken: "tok-12345678",
     createdBy: TEST_SESSION.userId,
     createdAt: "2026-11-28T10:00:00Z",
     updatedAt: "2026-11-28T10:00:00Z",
@@ -40,7 +41,7 @@ function renderLobbyApp(
   options: { initialRoute?: string; onLogout?: () => void } = {},
 ) {
   // Disable retries in tests so error states render immediately instead of waiting on backoff.
-  const queryClient = new QueryClient({
+  const runtime = createAppRuntime(() => TEST_SESSION.userId, {
     defaultOptions: {
       queries: { retry: false },
       mutations: { retry: false },
@@ -49,29 +50,26 @@ function renderLobbyApp(
 
   return render(
     <ThemeProvider>
-      <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={[options.initialRoute ?? "/"]}>
-          <Routes>
-            <Route
-              element={
-                <AppShell
-                  session={TEST_SESSION}
-                  onLogout={options.onLogout ?? vi.fn()}
-                  lobbyGateway={gateway}
-                />
-              }
-            >
-              <Route index element={<WorkspaceEmptyPane />} />
-              <Route path="t/:threadId" element={<ThreadRoomPlaceholder />} />
-              <Route path="j" element={<JoinThreadPlaceholder />} />
+      <AppRuntimeProvider eventBus={runtime.eventBus}>
+        <QueryClientProvider client={runtime.queryClient}>
+          <MemoryRouter initialEntries={[options.initialRoute ?? "/"]}>
+            <Routes>
               <Route
-                path="j/:inviteToken"
-                element={<JoinThreadPlaceholder />}
-              />
-            </Route>
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>
+                element={
+                  <AppShell
+                    session={TEST_SESSION}
+                    onLogout={options.onLogout ?? vi.fn()}
+                    lobbyGateway={gateway}
+                  />
+                }
+              >
+                <Route index element={<WorkspaceEmptyPane />} />
+                <Route path="t/:threadId" element={<ThreadRoomPlaceholder />} />
+              </Route>
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </AppRuntimeProvider>
     </ThemeProvider>,
   );
 }
@@ -217,7 +215,7 @@ describe("Lobby Sidebar (browser)", () => {
     await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("navigates to /t/:id and highlights the active row when clicking a thread", async () => {
+  it("navigates to /t/:id, highlights the active row, and shows Share in the workspace header", async () => {
     const gateway: LobbyGateway = {
       listThreads: vi
         .fn()
@@ -230,27 +228,22 @@ describe("Lobby Sidebar (browser)", () => {
 
     const screen = await renderLobbyApp(gateway);
 
+    await expect
+      .element(screen.getByRole("button", { name: "Share" }))
+      .not.toBeInTheDocument();
+
     const secondButton = screen.getByRole("button", { name: "Second" });
     await secondButton.click();
 
     await expect.element(secondButton).toHaveAttribute("aria-current", "page");
     await expect
-      .element(screen.getByText(/Thread room placeholder for t-2/))
+      .element(screen.getByRole("heading", { name: "Second" }))
       .toBeVisible();
-  });
-
-  it("navigates to /j when clicking Join thread", async () => {
-    const gateway: LobbyGateway = {
-      listThreads: vi.fn().mockResolvedValue([]),
-      createThread: vi.fn(),
-    };
-
-    const screen = await renderLobbyApp(gateway);
-
-    await screen.getByRole("button", { name: "Join thread" }).click();
-
     await expect
-      .element(screen.getByText(/Join thread placeholder/))
+      .element(screen.getByRole("button", { name: "Share" }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByText(/Thread room placeholder for t-2/))
       .toBeVisible();
   });
 });

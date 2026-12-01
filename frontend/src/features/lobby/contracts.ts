@@ -72,7 +72,6 @@ export interface LobbyController {
   selectThread(threadId: ThreadId): void;
   /** Resolves `true` on success so forms clear drafts without a useEffect. */
   createThread(title?: string): Promise<boolean>;
-  openJoinThread(): void;
   retryLoadThreads(): void;
   clearCreateError(): void;
 }

@@ -1,8 +1,7 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { Navigate, Route, Routes, useNavigate } from "react-router";
+import { useAppEventBus } from "@/app/AppRuntimeContext";
 import { AppShell } from "@/app/AppShell";
 import {
-  JoinThreadPlaceholder,
   ThreadRoomPlaceholder,
   WorkspaceEmptyPane,
 } from "@/app/RoutePlaceholders";
@@ -11,19 +10,19 @@ import { useLogin } from "@/features/login/useLogin";
 
 export function App() {
   const { state, handleLogin, handleLogout, clearLoginError } = useLogin();
-  const queryClient = useQueryClient();
+  const eventBus = useAppEventBus();
   const navigate = useNavigate();
 
   function handleLogoutAndReset() {
     handleLogout();
-    // Clear cached server data and return to `/` on explicit logout so a subsequent
-    // user signing in on the same browser never sees prior cache or hits a 403 route.
-    queryClient.clear();
+    // Emit `session.signed_out` so runtime clears server caches, and return to `/`
+    // so a subsequent user signing in never inherits a previous user's route.
+    eventBus.emit({ type: "session.signed_out" });
     navigate("/", { replace: true });
   }
 
-  // Render the login gate without mutating the URL so deep links like `/j/:inviteToken`
-  // or `/t/:threadId` are preserved automatically once sign-in completes.
+  // Render the login gate without mutating the URL so invite deep links (`/?jt=<token>`)
+  // or thread URLs (`/t/:threadId`) survive login automatically.
   if (state.status !== "signedIn") {
     const error = state.status === "failed" ? state.error : undefined;
 
@@ -55,8 +54,6 @@ export function App() {
       >
         <Route index element={<WorkspaceEmptyPane />} />
         <Route path="t/:threadId" element={<ThreadRoomPlaceholder />} />
-        <Route path="j" element={<JoinThreadPlaceholder />} />
-        <Route path="j/:inviteToken" element={<JoinThreadPlaceholder />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

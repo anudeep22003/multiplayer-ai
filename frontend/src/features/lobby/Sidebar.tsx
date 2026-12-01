@@ -5,7 +5,7 @@
  * stays decoupled from TanStack Query, Axios, and react-router.
  */
 
-import { LogOut, MessageSquare, RefreshCw, UserPlus } from "lucide-react";
+import { LogOut, MessageSquare, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ModeToggle } from "@/features/theme/mode-toggle";
 import { cn } from "@/lib/utils";
@@ -102,17 +102,6 @@ export function Sidebar({ controller, username, onLogout }: SidebarProps) {
           onCreate={controller.createThread}
           onEdit={controller.clearCreateError}
         />
-
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="w-full justify-start"
-          onClick={controller.openJoinThread}
-        >
-          <UserPlus className="size-4" />
-          Join thread
-        </Button>
       </div>
 
       <nav aria-label="Your threads" className="flex-1 overflow-y-auto p-2">

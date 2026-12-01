@@ -2,54 +2,59 @@
  * Authenticated Workspace Shell layout (`/` parent route).
  *
  * Abstraction purpose:
- * - Instantiates `useLobbyController` once at the persistent layout boundary so
- *   sidebar state survives route transitions (`/`, `/t/:threadId`, `/j`).
- * - Passes `onNavigate` into `useLobbyController` so navigation actions close the
- *   mobile drawer automatically without adding wrapper callbacks inside `Sidebar`.
- * - Accepts an optional `lobbyGateway` prop to enable clean dependency injection
- *   in Chromium browser tests without module mocking or a premature DI provider.
+ * - Hosts the persistent Lobby sidebar, unified `WorkspaceHeader` (`Join` + `Share`),
+ *   and `JoinModal` at the layout boundary so they persist across route switches.
+ * - Exposes `{ openJoinModal }` via React Router `<Outlet context>` so child routes
+ *   (e.g. a 403 room view) can open the Join modal without prop drilling or new context.
+ * - Accepts optional gateway/clipboard overrides for clean browser testing.
  */
 
-import { Menu, X } from "lucide-react";
+import { X } from "lucide-react";
 import { useState } from "react";
 import { Outlet } from "react-router";
 import { Button } from "@/components/ui/button";
+import type { JoinGateway } from "@/features/join/contracts";
+import { JoinModal } from "@/features/join/JoinModal";
+import { useJoinController } from "@/features/join/useJoinController";
 import type { LobbyGateway } from "@/features/lobby/contracts";
 import { Sidebar } from "@/features/lobby/Sidebar";
 import { useLobbyController } from "@/features/lobby/useLobbyController";
 import type { Session } from "@/features/login/session";
+import { WorkspaceHeader } from "./WorkspaceHeader";
+
+export interface WorkspaceOutletContext {
+  readonly openJoinModal: () => void;
+}
 
 export interface AppShellProps {
   readonly session: Session;
   readonly onLogout: () => void;
   readonly lobbyGateway?: LobbyGateway;
+  readonly joinGateway?: JoinGateway;
+  readonly writeClipboard?: (text: string) => Promise<void>;
 }
 
-export function AppShell({ session, onLogout, lobbyGateway }: AppShellProps) {
+export function AppShell({
+  session,
+  onLogout,
+  lobbyGateway,
+  joinGateway,
+  writeClipboard,
+}: AppShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
   const lobby = useLobbyController(session.userId, {
     gateway: lobbyGateway,
     onNavigate: () => setMobileNavOpen(false),
   });
+  const join = useJoinController({ gateway: joinGateway });
+
+  const outletContext: WorkspaceOutletContext = {
+    openJoinModal: join.open,
+  };
 
   return (
     <div className="flex h-svh flex-col bg-background text-foreground md:flex-row">
-      {/* Compact mobile top bar; hidden at md+ where the persistent sidebar is visible. */}
-      <header className="flex h-12 shrink-0 items-center gap-3 border-b bg-card px-3 md:hidden">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label="Open threads menu"
-          onClick={() => setMobileNavOpen(true)}
-        >
-          <Menu className="size-4" />
-        </Button>
-        <span className="text-sm font-semibold tracking-tight">
-          Multiplayer AI
-        </span>
-      </header>
-
       {/* Persistent desktop sidebar */}
       <div className="hidden h-full md:block">
         <Sidebar
@@ -88,9 +93,20 @@ export function AppShell({ session, onLogout, lobbyGateway }: AppShellProps) {
         </div>
       )}
 
-      <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <Outlet />
-      </main>
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <WorkspaceHeader
+          activeThread={lobby.activeThread}
+          onOpenMobileNav={() => setMobileNavOpen(true)}
+          onOpenJoin={join.open}
+          writeClipboard={writeClipboard}
+        />
+
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <Outlet context={outletContext} />
+        </main>
+      </div>
+
+      <JoinModal controller={join} />
     </div>
   );
 }
