@@ -42,9 +42,9 @@ func TestAssemble(t *testing.T) {
 		},
 		{
 			name:       "auth prefix routes to auth mux",
-			method:     http.MethodOptions,
+			method:     http.MethodPost,
 			target:     "/auth/login",
-			wantStatus: http.StatusNoContent,
+			wantStatus: http.StatusBadRequest,
 		},
 		{
 			name:       "auth prefix enforces method from sub-mux",

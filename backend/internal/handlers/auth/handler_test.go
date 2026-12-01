@@ -94,20 +94,6 @@ func TestLoginMethodNotAllowed(t *testing.T) {
 	}
 }
 
-func TestLoginPreflight(t *testing.T) {
-	req := httptest.NewRequest(http.MethodOptions, "/login", nil)
-	req.Header.Set("Origin", "http://localhost:5173")
-	req.Header.Set("Access-Control-Request-Method", "POST")
-	req.Header.Set("Access-Control-Request-Headers", "content-type")
-	rec := httptest.NewRecorder()
-
-	NewMux(nil).ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
-		t.Fatalf("preflight returned %d with body %q, want 204 with empty body", rec.Code, rec.Body.String())
-	}
-}
-
 func TestLoginIntegration(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {

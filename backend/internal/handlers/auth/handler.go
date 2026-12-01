@@ -25,13 +25,8 @@ func NewMux(store UserStore) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("POST /login", h.login)
-	mux.HandleFunc("OPTIONS /login", h.loginPreflight)
 
 	return mux
-}
-
-func (h *handler) loginPreflight(w http.ResponseWriter, _ *http.Request) {
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {

@@ -103,7 +103,11 @@ export default $config({
             allowHeaders: ["Content-Type", "Authorization", "X-Dev-User-Id"],
           },
     });
-    httpApi.route("ANY /{proxy+}", apiHandler.arn);
+    // Register explicit methods instead of `ANY /{proxy+}` so API Gateway HTTP API (v2)
+    // handles CORS preflight OPTIONS natively at the edge without invoking Lambda.
+    for (const method of ["GET", "POST", "PUT", "DELETE"]) {
+      httpApi.route(`${method} /{proxy+}`, apiHandler.arn);
+    }
 
     const staticSite = new sst.aws.StaticSite("Web", {
       path: "frontend",
