@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createEventBus } from "@/lib/event-bus";
 import { roomQueryKeys } from "./api";
 import type { Message, RoomEvent } from "./contracts";
@@ -42,6 +42,22 @@ describe("registerRoomEvents", () => {
       roomQueryKeys.messages("t-1"),
     );
     expect(cached).toEqual([msg]);
+
+    dispose();
+    queryClient.clear();
+  });
+
+  it("invalidates the thread messages query on socket.reconnected to resync missed messages", () => {
+    const queryClient = new QueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const bus = createEventBus<RoomEvent>();
+    const dispose = registerRoomEvents(bus, queryClient);
+
+    bus.emit({ type: "socket.reconnected", threadId: "t-42" });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: roomQueryKeys.messages("t-42"),
+    });
 
     dispose();
     queryClient.clear();

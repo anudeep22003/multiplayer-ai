@@ -90,10 +90,14 @@ export function useRoomController(
     messages,
     feedState,
     sendState,
+    // Wired to useThreadSocket in Commit 2.
+    connectionStatus: "disabled",
     canSendMessage,
+    canReconnect: false,
     isEmpty: feedState.status === "ready" && messages.length === 0,
     sendMessage,
     clearSendError,
     retryLoadMessages,
+    reconnectSocket: () => {},
   };
 }

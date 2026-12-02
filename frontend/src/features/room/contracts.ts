@@ -1,8 +1,8 @@
 /**
- * Single source of truth for the Thread Room feature contract (Slice 3 — REST).
+ * Single source of truth for the Thread Room feature contract (Slices 3 & 4).
  *
- * Scoped strictly to messages over REST; Slice 4 adds WebSocket connection status
- * fields cleanly without changing `MessageViewModel` or `RoomEvent`.
+ * Covers REST message reads/writes plus live per-thread WebSocket push,
+ * heartbeat, reconnect, and resync events.
  */
 
 import type { AsyncRequestStatus, ThreadId, UserId } from "@/domain/thread";
@@ -18,16 +18,36 @@ export interface Message {
   readonly createdAt: string; // ISO-8601
 }
 
-/**
- * Emitted when a message is confirmed by REST (`201`) or WebSocket push (Slice 4).
- * Consumed by both Room (idempotent dedup merge) and Lobby (bump thread activity).
- */
-export type RoomEvent = {
-  readonly type: "message.confirmed";
+export type SocketConnectionStatus =
+  | "disabled" // VITE_WS_URL unset (REST-only local dev)
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "reconnecting";
+
+/** Discriminated union of server-to-client WebSocket frames (Steps 4–5 add AI stream variants). */
+export type ServerThreadEvent = {
+  readonly type: "user_message_created";
   readonly threadId: ThreadId;
   readonly message: Message;
-  readonly source: "rest" | "ws";
 };
+
+/**
+ * Domain events emitted by Room and its WebSocket subscription:
+ * - `message.confirmed`: consumed by Room (idempotent dedup merge) and Lobby (bump thread order).
+ * - `socket.reconnected`: consumed by Room to invalidate/resync messages missed while offline.
+ */
+export type RoomEvent =
+  | {
+      readonly type: "message.confirmed";
+      readonly threadId: ThreadId;
+      readonly message: Message;
+      readonly source: "rest" | "ws";
+    }
+  | {
+      readonly type: "socket.reconnected";
+      readonly threadId: ThreadId;
+    };
 
 export interface RoomGateway {
   listMessages(
@@ -35,6 +55,24 @@ export interface RoomGateway {
     abortSignal?: AbortSignal,
   ): Promise<ReadonlyArray<Message>>;
   createMessage(threadId: ThreadId, content: string): Promise<Message>;
+}
+
+export interface ThreadSocketSubscription {
+  close(): void;
+  reconnect(): void;
+}
+
+export interface ThreadSocketHandlers {
+  onStatusChange(status: SocketConnectionStatus): void;
+  onEvent(event: ServerThreadEvent): void;
+  onReconnected(): void;
+}
+
+export interface ThreadSocketGateway {
+  connect(
+    params: { readonly threadId: ThreadId; readonly userId: UserId },
+    handlers: ThreadSocketHandlers,
+  ): ThreadSocketSubscription;
 }
 
 export interface MessageViewModel {
@@ -74,9 +112,11 @@ export interface RoomController {
   readonly messages: ReadonlyArray<MessageViewModel>;
   readonly feedState: RoomFeedState;
   readonly sendState: SendMessageState;
+  readonly connectionStatus: SocketConnectionStatus;
 
   // Explicit UI capability flags (Derived from state — UI never guesses)
   readonly canSendMessage: boolean;
+  readonly canReconnect: boolean;
   readonly isEmpty: boolean;
 
   // --- WRITE ENDPOINTS (Commands) ---
@@ -84,4 +124,5 @@ export interface RoomController {
   sendMessage(content: string): Promise<boolean>;
   clearSendError(): void;
   retryLoadMessages(): void;
+  reconnectSocket(): void;
 }

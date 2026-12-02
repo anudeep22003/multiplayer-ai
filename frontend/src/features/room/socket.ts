@@ -1,0 +1,315 @@
+/**
+ * Pure TypeScript WebSocket client for per-thread real-time push (zero React imports).
+ *
+ * Matches backend Go WebSocket handlers in `backend/cmd/ws/main.go` and
+ * `backend/internal/threads/messages.go`:
+ * - Connect: `${VITE_WS_URL}?threadId=<uuid>&userId=<uuid>`
+ * - Heartbeat: `$default` route accepts `{"type":"ping"}` to stay under AWS API Gateway's
+ *   10-minute idle disconnect timeout.
+ * - Server -> Client push: `{ type: "user_message_created", threadId, message }`
+ *
+ * Abstraction purpose:
+ * - Isolates raw `WebSocket` lifecycle, Zod frame validation, heartbeat timers, and
+ *   exponential-backoff reconnection behind `ThreadSocketGateway` so all timing and
+ *   edge cases are unit-testable in Node without a real browser or server.
+ */
+
+import { z } from "zod";
+import type { ThreadId, UserId } from "@/domain/thread";
+import { VITE_WS_URL } from "@/lib/env";
+import { MessageSchema } from "./api";
+import type {
+  ServerThreadEvent,
+  ThreadSocketGateway,
+  ThreadSocketHandlers,
+  ThreadSocketSubscription,
+} from "./contracts";
+
+const WS_READY_STATE_OPEN = 1;
+const WS_NORMAL_CLOSURE = 1000;
+const HEARTBEAT_PAYLOAD = JSON.stringify({ type: "ping" });
+
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000; // 5 min (< API Gateway 10 min idle limit)
+const DEFAULT_RECONNECT_BASE_DELAY_MS = 1000;
+const DEFAULT_RECONNECT_MAX_DELAY_MS = 16_000;
+const DEFAULT_MAX_RECONNECT_ATTEMPTS = 5;
+
+/** Minimal structural subset of browser `WebSocket` so unit tests can inject a lightweight fake. */
+export interface WebSocketLike {
+  readonly readyState: number;
+  onopen: (() => void) | null;
+  onmessage: ((event: { readonly data: unknown }) => void) | null;
+  onerror: (() => void) | null;
+  onclose: (() => void) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+export interface ThreadSocketGatewayOptions {
+  readonly baseUrl?: string;
+  readonly heartbeatIntervalMs?: number;
+  readonly reconnectBaseDelayMs?: number;
+  readonly reconnectMaxDelayMs?: number;
+  readonly maxReconnectAttempts?: number;
+  readonly createWebSocket?: (url: string) => WebSocketLike;
+}
+
+export const ServerThreadEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("user_message_created"),
+    threadId: z.string().min(1),
+    message: MessageSchema,
+  }),
+]);
+
+/** Appends `threadId` and `userId` safely while preserving path segments like SST's `/$default`. */
+export function buildSocketUrl(
+  baseUrl: string,
+  threadId: ThreadId,
+  userId: UserId,
+): string {
+  const url = new URL(baseUrl);
+  url.searchParams.set("threadId", threadId);
+  url.searchParams.set("userId", userId);
+  return url.toString();
+}
+
+/** Parses and validates a raw WebSocket frame; returns `null` safely on malformed/unknown payloads. */
+export function parseServerThreadEvent(
+  rawData: unknown,
+): ServerThreadEvent | null {
+  if (typeof rawData !== "string") {
+    return null;
+  }
+
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(rawData);
+  } catch {
+    return null;
+  }
+
+  const parsed = ServerThreadEventSchema.safeParse(decoded);
+  return parsed.success ? parsed.data : null;
+}
+
+function wrapBrowserWebSocket(ws: WebSocket): WebSocketLike {
+  const adapter: WebSocketLike = {
+    get readyState() {
+      return ws.readyState;
+    },
+    onopen: null,
+    onmessage: null,
+    onerror: null,
+    onclose: null,
+    send(data) {
+      ws.send(data);
+    },
+    close(code, reason) {
+      ws.close(code, reason);
+    },
+  };
+
+  ws.onopen = () => adapter.onopen?.();
+  ws.onmessage = (event) => adapter.onmessage?.(event);
+  ws.onerror = () => adapter.onerror?.();
+  ws.onclose = () => adapter.onclose?.();
+
+  return adapter;
+}
+
+export function createThreadSocketGateway(
+  options: ThreadSocketGatewayOptions = {},
+): ThreadSocketGateway {
+  const baseUrl = "baseUrl" in options ? options.baseUrl : VITE_WS_URL;
+  const heartbeatIntervalMs =
+    options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+  const reconnectBaseDelayMs =
+    options.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
+  const reconnectMaxDelayMs =
+    options.reconnectMaxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
+  const maxReconnectAttempts =
+    options.maxReconnectAttempts ?? DEFAULT_MAX_RECONNECT_ATTEMPTS;
+  const createWebSocket =
+    options.createWebSocket ??
+    ((url: string) => wrapBrowserWebSocket(new WebSocket(url)));
+
+  return {
+    connect(
+      params: { readonly threadId: ThreadId; readonly userId: UserId },
+      handlers: ThreadSocketHandlers,
+    ): ThreadSocketSubscription {
+      if (!baseUrl) {
+        handlers.onStatusChange("disabled");
+        return {
+          close() {},
+          reconnect() {},
+        };
+      }
+
+      const socketUrl = buildSocketUrl(baseUrl, params.threadId, params.userId);
+      let activeSocket: WebSocketLike | null = null;
+      let heartbeatTimer: ReturnType<typeof globalThis.setInterval> | null =
+        null;
+      let reconnectTimer: ReturnType<typeof globalThis.setTimeout> | null =
+        null;
+      let reconnectAttempt = 0;
+      let needsResyncOnOpen = false;
+      let closedByClient = false;
+
+      function stopHeartbeat() {
+        if (heartbeatTimer !== null) {
+          globalThis.clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
+      }
+
+      function clearReconnectTimer() {
+        if (reconnectTimer !== null) {
+          globalThis.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+      }
+
+      function startHeartbeat() {
+        stopHeartbeat();
+        heartbeatTimer = globalThis.setInterval(() => {
+          if (activeSocket?.readyState === WS_READY_STATE_OPEN) {
+            activeSocket.send(HEARTBEAT_PAYLOAD);
+          }
+        }, heartbeatIntervalMs);
+      }
+
+      function detachAndCloseSocket(code?: number, reason?: string) {
+        if (!activeSocket) {
+          return;
+        }
+
+        // Detach handlers before closing so an asynchronous `onclose` from a replaced
+        // or intentionally closed socket never triggers a stale reconnect attempt.
+        const socket = activeSocket;
+        activeSocket = null;
+        socket.onopen = null;
+        socket.onmessage = null;
+        socket.onerror = null;
+        socket.onclose = null;
+        socket.close(code, reason);
+      }
+
+      function scheduleReconnectOrDisconnect() {
+        stopHeartbeat();
+        if (closedByClient) {
+          return;
+        }
+
+        if (reconnectAttempt >= maxReconnectAttempts) {
+          handlers.onStatusChange("disconnected");
+          return;
+        }
+
+        const delayMs = Math.min(
+          reconnectBaseDelayMs * 2 ** reconnectAttempt,
+          reconnectMaxDelayMs,
+        );
+        reconnectAttempt += 1;
+        needsResyncOnOpen = true;
+        handlers.onStatusChange("reconnecting");
+
+        clearReconnectTimer();
+        reconnectTimer = globalThis.setTimeout(() => {
+          reconnectTimer = null;
+          openSocket();
+        }, delayMs);
+      }
+
+      function openSocket() {
+        if (closedByClient) {
+          return;
+        }
+
+        detachAndCloseSocket();
+        handlers.onStatusChange(
+          reconnectAttempt > 0 ? "reconnecting" : "connecting",
+        );
+
+        let socket: WebSocketLike;
+        try {
+          socket = createWebSocket(socketUrl);
+        } catch {
+          scheduleReconnectOrDisconnect();
+          return;
+        }
+
+        activeSocket = socket;
+
+        socket.onopen = () => {
+          if (closedByClient || activeSocket !== socket) {
+            return;
+          }
+
+          const shouldResync = needsResyncOnOpen;
+          reconnectAttempt = 0;
+          needsResyncOnOpen = false;
+          handlers.onStatusChange("connected");
+          startHeartbeat();
+
+          if (shouldResync) {
+            handlers.onReconnected();
+          }
+        };
+
+        socket.onmessage = (event) => {
+          if (closedByClient || activeSocket !== socket) {
+            return;
+          }
+
+          const parsed = parseServerThreadEvent(event.data);
+          if (!parsed || parsed.threadId !== params.threadId) {
+            return;
+          }
+
+          handlers.onEvent(parsed);
+        };
+
+        // Browsers always follow `onerror` with `onclose`; reconnect handling lives in `onclose`.
+        socket.onerror = () => {};
+
+        socket.onclose = () => {
+          if (activeSocket !== socket) {
+            return;
+          }
+
+          activeSocket = null;
+          scheduleReconnectOrDisconnect();
+        };
+      }
+
+      openSocket();
+
+      return {
+        close() {
+          closedByClient = true;
+          stopHeartbeat();
+          clearReconnectTimer();
+          detachAndCloseSocket(WS_NORMAL_CLOSURE, "client_closed");
+          handlers.onStatusChange("disconnected");
+        },
+
+        reconnect() {
+          if (closedByClient) {
+            return;
+          }
+
+          stopHeartbeat();
+          clearReconnectTimer();
+          reconnectAttempt = 0;
+          needsResyncOnOpen = true;
+          openSocket();
+        },
+      };
+    },
+  };
+}
+
+/** Production WebSocket gateway bound to `VITE_WS_URL`. */
+export const threadSocketGateway = createThreadSocketGateway();
