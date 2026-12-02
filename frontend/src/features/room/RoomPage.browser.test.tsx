@@ -1,7 +1,6 @@
 /**
  * Playwright Chromium integration tests for the Thread Room vertical slice
- * (`RoomPage` + `MessageList` + `MessageComposer` + cross-feature EventBus sync
- * bumping the active thread to the top of the Lobby sidebar).
+ * (`RoomPage` + `MessageList` + `MessageComposer` + `useThreadSocket` + EventBus sync).
  */
 
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -13,10 +12,17 @@ import { AppRuntimeProvider } from "@/app/AppRuntimeContext";
 import { AppShell } from "@/app/AppShell";
 import { createAppRuntime } from "@/app/runtime";
 import { WorkspaceEmptyPane } from "@/app/WorkspaceEmptyPane";
-import type { Thread } from "@/domain/thread";
+import type { Thread, ThreadId, UserId } from "@/domain/thread";
 import type { LobbyGateway } from "@/features/lobby/contracts";
 import { ThemeProvider } from "@/features/theme/theme-provider";
-import type { Message, RoomGateway } from "./contracts";
+import type {
+  Message,
+  RoomGateway,
+  ServerThreadEvent,
+  SocketConnectionStatus,
+  ThreadSocketGateway,
+  ThreadSocketHandlers,
+} from "./contracts";
 import { RoomPage } from "./RoomPage";
 
 const TEST_SESSION = { userId: "user-1", username: "alice" } as const;
@@ -45,10 +51,51 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
   };
 }
 
+interface RecordedSocketConnection {
+  readonly params: { readonly threadId: ThreadId; readonly userId: UserId };
+  readonly handlers: ThreadSocketHandlers;
+  readonly close: ReturnType<typeof vi.fn>;
+  readonly reconnect: ReturnType<typeof vi.fn>;
+}
+
+/** Deterministic controllable fake `ThreadSocketGateway` for browser tests. */
+function createFakeSocketGateway(autoConnect = true) {
+  const connections: RecordedSocketConnection[] = [];
+
+  const gateway: ThreadSocketGateway = {
+    connect(params, handlers) {
+      const close = vi.fn();
+      const reconnect = vi.fn();
+      connections.push({ params, handlers, close, reconnect });
+
+      if (autoConnect) {
+        handlers.onStatusChange("connected");
+      }
+
+      return { close, reconnect };
+    },
+  };
+
+  return {
+    gateway,
+    connections,
+    emitStatus(status: SocketConnectionStatus, index = connections.length - 1) {
+      connections[index]?.handlers.onStatusChange(status);
+    },
+    emitEvent(event: ServerThreadEvent, index = connections.length - 1) {
+      connections[index]?.handlers.onEvent(event);
+    },
+    emitReconnected(index = connections.length - 1) {
+      connections[index]?.handlers.onReconnected();
+    },
+  };
+}
+
 function renderRoomApp(options: {
   initialRoute?: string;
   lobbyGateway?: LobbyGateway;
   roomGateway: RoomGateway;
+  socketGateway?: ThreadSocketGateway;
 }) {
   const runtime = createAppRuntime(() => TEST_SESSION.userId, {
     defaultOptions: {
@@ -61,6 +108,9 @@ function renderRoomApp(options: {
     listThreads: vi.fn().mockResolvedValue([makeThread()]),
     createThread: vi.fn(),
   };
+
+  const socketGateway =
+    options.socketGateway ?? createFakeSocketGateway(true).gateway;
 
   return render(
     <ThemeProvider>
@@ -84,6 +134,7 @@ function renderRoomApp(options: {
                     <RoomPage
                       currentUserId={TEST_SESSION.userId}
                       roomGateway={options.roomGateway}
+                      socketGateway={socketGateway}
                     />
                   }
                 />
@@ -97,20 +148,23 @@ function renderRoomApp(options: {
 }
 
 describe("Thread Room (browser)", () => {
-  it("renders loading state then chronological messages", async () => {
+  it("renders loading state without connecting socket, then connects and shows Live once ready", async () => {
     let resolveMessages!: (messages: ReadonlyArray<Message>) => void;
     const deferred = new Promise<ReadonlyArray<Message>>((resolve) => {
       resolveMessages = resolve;
     });
+    const fakeSocket = createFakeSocketGateway(true);
 
     const screen = await renderRoomApp({
       roomGateway: {
         listMessages: vi.fn(() => deferred),
         createMessage: vi.fn(),
       },
+      socketGateway: fakeSocket.gateway,
     });
 
     await expect.element(screen.getByText("Loading messages…")).toBeVisible();
+    expect(fakeSocket.connections).toHaveLength(0);
 
     resolveMessages([
       makeMessage({
@@ -130,7 +184,12 @@ describe("Thread Room (browser)", () => {
 
     await expect.element(screen.getByText("Hey Alice!")).toBeVisible();
     await expect.element(screen.getByText("Hey Bob!")).toBeVisible();
-    await expect.element(screen.getByText("bob")).toBeVisible();
+    await expect.element(screen.getByText("Live")).toBeVisible();
+    expect(fakeSocket.connections).toHaveLength(1);
+    expect(fakeSocket.connections[0]?.params).toEqual({
+      threadId: "t-1",
+      userId: TEST_SESSION.userId,
+    });
   });
 
   it("renders empty state when thread has no messages", async () => {
@@ -150,7 +209,9 @@ describe("Thread Room (browser)", () => {
       .toBeVisible();
   });
 
-  it("renders 403 forbidden state with a button that opens the Join modal", async () => {
+  it("renders 403 forbidden state without connecting socket and lets user open Join modal", async () => {
+    const fakeSocket = createFakeSocketGateway(true);
+
     const screen = await renderRoomApp({
       roomGateway: {
         listMessages: vi
@@ -158,11 +219,13 @@ describe("Thread Room (browser)", () => {
           .mockRejectedValue(new ApiError("forbidden", "forbidden", 403)),
         createMessage: vi.fn(),
       },
+      socketGateway: fakeSocket.gateway,
     });
 
     await expect
       .element(screen.getByRole("alert"))
       .toHaveTextContent("You are not a participant in this thread.");
+    expect(fakeSocket.connections).toHaveLength(0);
 
     await screen
       .getByRole("button", { name: "Join with an invite token" })
@@ -193,7 +256,7 @@ describe("Thread Room (browser)", () => {
     expect(listMessages).toHaveBeenCalledTimes(2);
   });
 
-  it("sends a message, clears composer draft, and bumps thread to the top of Lobby sidebar", async () => {
+  it("sends a message, deduplicates its WebSocket echo, clears draft, and bumps Lobby sidebar", async () => {
     const olderThread = makeThread({
       id: "t-1",
       title: "Older Active Thread",
@@ -214,6 +277,7 @@ describe("Thread Room (browser)", () => {
     const createMessage = vi
       .fn<RoomGateway["createMessage"]>()
       .mockResolvedValue(sentMessage);
+    const fakeSocket = createFakeSocketGateway(true);
 
     const screen = await renderRoomApp({
       initialRoute: "/t/t-1",
@@ -225,6 +289,7 @@ describe("Thread Room (browser)", () => {
         listMessages: vi.fn().mockResolvedValue([]),
         createMessage,
       },
+      socketGateway: fakeSocket.gateway,
     });
 
     const composer = screen.getByLabelText("Message");
@@ -235,6 +300,15 @@ describe("Thread Room (browser)", () => {
     await expect.element(screen.getByText("Bumping this thread")).toBeVisible();
     await expect.element(composer).toHaveValue("");
 
+    // Simulate backend broadcasting the sender's own message back over WebSocket.
+    fakeSocket.emitEvent({
+      type: "user_message_created",
+      threadId: "t-1",
+      message: sentMessage,
+    });
+
+    expect(screen.getByText("Bumping this thread").elements()).toHaveLength(1);
+
     // Confirm EventBus bumped t-1 above t-2 in the Lobby sidebar list.
     const sidebarItems = screen
       .getByRole("navigation", { name: "Your threads" })
@@ -242,6 +316,94 @@ describe("Thread Room (browser)", () => {
       .elements();
     expect(sidebarItems[0]?.textContent).toContain("Older Active Thread");
     expect(sidebarItems[1]?.textContent).toContain("Newer Thread");
+  });
+
+  it("renders live WebSocket messages from other participants and bumps Lobby sidebar", async () => {
+    const olderThread = makeThread({
+      id: "t-1",
+      title: "Active Chat",
+      updatedAt: "2026-12-01T08:00:00Z",
+    });
+    const newerThread = makeThread({
+      id: "t-2",
+      title: "Other Chat",
+      updatedAt: "2026-12-01T10:00:00Z",
+    });
+    const fakeSocket = createFakeSocketGateway(true);
+
+    const screen = await renderRoomApp({
+      initialRoute: "/t/t-1",
+      lobbyGateway: {
+        listThreads: vi.fn().mockResolvedValue([newerThread, olderThread]),
+        createThread: vi.fn(),
+      },
+      roomGateway: {
+        listMessages: vi.fn().mockResolvedValue([]),
+        createMessage: vi.fn(),
+      },
+      socketGateway: fakeSocket.gateway,
+    });
+
+    await expect.element(screen.getByText("Live")).toBeVisible();
+
+    fakeSocket.emitEvent({
+      type: "user_message_created",
+      threadId: "t-1",
+      message: makeMessage({
+        id: "m-live-bob",
+        threadId: "t-1",
+        senderId: "user-2",
+        senderUsername: "bob",
+        content: "Live push from Bob!",
+        createdAt: "2026-12-01T12:30:00Z",
+      }),
+    });
+
+    await expect.element(screen.getByText("Live push from Bob!")).toBeVisible();
+
+    const sidebarItems = screen
+      .getByRole("navigation", { name: "Your threads" })
+      .getByRole("button")
+      .elements();
+    expect(sidebarItems[0]?.textContent).toContain("Active Chat");
+  });
+
+  it("shows Offline + Reconnect when disconnected and resyncs messages on reconnect", async () => {
+    const listMessages = vi
+      .fn<RoomGateway["listMessages"]>()
+      .mockResolvedValueOnce([makeMessage({ id: "m-1", content: "Initial" })])
+      .mockResolvedValueOnce([
+        makeMessage({ id: "m-1", content: "Initial" }),
+        makeMessage({
+          id: "m-2",
+          content: "Missed while offline",
+          createdAt: "2026-12-01T10:05:00Z",
+        }),
+      ]);
+    const fakeSocket = createFakeSocketGateway(true);
+
+    const screen = await renderRoomApp({
+      roomGateway: { listMessages, createMessage: vi.fn() },
+      socketGateway: fakeSocket.gateway,
+    });
+
+    await expect.element(screen.getByText("Initial")).toBeVisible();
+
+    fakeSocket.emitStatus("disconnected");
+    await expect
+      .element(screen.getByText("Offline — live updates paused"))
+      .toBeVisible();
+
+    await screen.getByRole("button", { name: "Reconnect" }).click();
+    expect(fakeSocket.connections[0]?.reconnect).toHaveBeenCalledTimes(1);
+
+    fakeSocket.emitStatus("connected");
+    fakeSocket.emitReconnected();
+
+    await expect
+      .element(screen.getByText("Missed while offline"))
+      .toBeVisible();
+    expect(listMessages).toHaveBeenCalledTimes(2);
   });
 
   it("preserves user draft and displays role=alert on send failure, clearing alert on edit", async () => {
@@ -267,7 +429,7 @@ describe("Thread Room (browser)", () => {
     await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("resets composer draft when switching to another thread", async () => {
+  it("resets composer draft and swaps WebSocket subscriptions when switching threads", async () => {
     const listMessages = vi
       .fn<RoomGateway["listMessages"]>()
       .mockImplementation(async (threadId) =>
@@ -275,6 +437,7 @@ describe("Thread Room (browser)", () => {
           ? [makeMessage({ id: "m-1", threadId: "t-1", content: "Thread 1" })]
           : [makeMessage({ id: "m-2", threadId: "t-2", content: "Thread 2" })],
       );
+    const fakeSocket = createFakeSocketGateway(true);
 
     const screen = await renderRoomApp({
       initialRoute: "/t/t-1",
@@ -288,15 +451,20 @@ describe("Thread Room (browser)", () => {
         createThread: vi.fn(),
       },
       roomGateway: { listMessages, createMessage: vi.fn() },
+      socketGateway: fakeSocket.gateway,
     });
 
     const composer = screen.getByLabelText("Message");
     await expect.element(screen.getByText("Thread 1")).toBeVisible();
     await composer.fill("Unsent draft for t-1");
+    expect(fakeSocket.connections).toHaveLength(1);
 
     await screen.getByRole("button", { name: "Second" }).click();
 
     await expect.element(screen.getByText("Thread 2")).toBeVisible();
     await expect.element(composer).toHaveValue("");
+    expect(fakeSocket.connections[0]?.close).toHaveBeenCalledTimes(1);
+    expect(fakeSocket.connections).toHaveLength(2);
+    expect(fakeSocket.connections[1]?.params.threadId).toBe("t-2");
   });
 });

@@ -1,9 +1,9 @@
 /**
- * View-Model / Orchestration hook for the Thread Room (Slice 3 — zero `useEffect`s).
+ * View-Model / Orchestration hook for the Thread Room.
  *
  * Abstraction purpose:
- * - Coordinates TanStack Query reads for `roomQueryKeys.messages(threadId)` and
- *   REST message creation via `RoomGateway`.
+ * - Coordinates TanStack Query reads for `roomQueryKeys.messages(threadId)`,
+ *   REST message creation via `RoomGateway`, and live server push via `useThreadSocket`.
  * - Emits `message.confirmed` onto the central `EventBus` so BOTH Room's messages
  *   cache and Lobby's sidebar thread order stay in sync without sibling imports.
  */
@@ -12,15 +12,22 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useAppEventBus } from "@/app/AppRuntimeContext";
 import type { ThreadId, UserId } from "@/domain/thread";
 import { roomApi, roomQueryKeys } from "./api";
-import type { RoomController, RoomEvent, RoomGateway } from "./contracts";
+import type {
+  RoomController,
+  RoomEvent,
+  RoomGateway,
+  ThreadSocketGateway,
+} from "./contracts";
 import {
   selectMessageViewModels,
   selectRoomFeedState,
   selectSendMessageState,
 } from "./model";
+import { useThreadSocket } from "./useThreadSocket";
 
 export interface UseRoomControllerOptions {
   readonly gateway?: RoomGateway;
+  readonly socketGateway?: ThreadSocketGateway;
   readonly eventBus?: { emit(event: RoomEvent): void };
 }
 
@@ -60,6 +67,16 @@ export function useRoomController(
   const canSendMessage =
     feedState.status === "ready" && sendState.status !== "sending";
 
+  // Gate WebSocket $connect on `feedState.status === "ready"` so 403/400 routes
+  // never trigger unnecessary WsHandler Lambda invocations.
+  const { connectionStatus, reconnect } = useThreadSocket({
+    threadId,
+    userId: currentUserId,
+    enabled: feedState.status === "ready",
+    gateway: options.socketGateway,
+    eventBus,
+  });
+
   async function sendMessage(content: string): Promise<boolean> {
     const trimmed = content.trim();
     if (!trimmed || !canSendMessage) {
@@ -90,14 +107,13 @@ export function useRoomController(
     messages,
     feedState,
     sendState,
-    // Wired to useThreadSocket in Commit 2.
-    connectionStatus: "disabled",
+    connectionStatus,
     canSendMessage,
-    canReconnect: false,
+    canReconnect: connectionStatus === "disconnected",
     isEmpty: feedState.status === "ready" && messages.length === 0,
     sendMessage,
     clearSendError,
     retryLoadMessages,
-    reconnectSocket: () => {},
+    reconnectSocket: reconnect,
   };
 }
