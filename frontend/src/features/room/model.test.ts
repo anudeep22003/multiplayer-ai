@@ -3,9 +3,11 @@ import { ApiError } from "@/api/client";
 import type { AsyncRequestStatus } from "@/domain/thread";
 import type { Message } from "./contracts";
 import {
+  selectIsAIGenerating,
   selectMessageViewModels,
   selectRoomFeedState,
   selectSendMessageState,
+  selectTriggerAIState,
 } from "./model";
 
 const IDLE_STATUS: AsyncRequestStatus = {
@@ -31,20 +33,35 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
 }
 
 describe("room model selectors", () => {
-  it("selectMessageViewModels flags only current user messages as isOwnMessage", () => {
+  it("selectMessageViewModels maps user and assistant labels and ownership flags", () => {
     const viewModels = selectMessageViewModels(
       [
         makeMessage({ id: "m-1", senderId: "user-1", senderUsername: "alice" }),
         makeMessage({ id: "m-2", senderId: "user-2", senderUsername: "bob" }),
+        makeMessage({
+          id: "m-3",
+          role: "assistant",
+          senderId: null,
+          senderUsername: null,
+          model: "mock-v1",
+          status: "streaming",
+          content: "Thinking",
+        }),
       ],
       "user-1",
     );
 
     expect(
-      viewModels.map((m) => ({ id: m.id, isOwn: m.isOwnMessage })),
+      viewModels.map((m) => ({
+        id: m.id,
+        label: m.senderLabel,
+        isOwn: m.isOwnMessage,
+        isAI: m.isAssistant,
+      })),
     ).toEqual([
-      { id: "m-1", isOwn: true },
-      { id: "m-2", isOwn: false },
+      { id: "m-1", label: "alice", isOwn: true, isAI: false },
+      { id: "m-2", label: "bob", isOwn: false, isAI: false },
+      { id: "m-3", label: "AI", isOwn: false, isAI: true },
     ]);
   });
 
@@ -107,5 +124,68 @@ describe("room model selectors", () => {
     });
 
     expect(selectSendMessageState(IDLE_STATUS)).toEqual({ status: "idle" });
+  });
+
+  it("selectTriggerAIState maps triggering, 409 conflict, generic errors, and idle", () => {
+    expect(
+      selectTriggerAIState({ isPending: true, isError: false, error: null }),
+    ).toEqual({ status: "triggering" });
+
+    expect(
+      selectTriggerAIState({
+        isPending: false,
+        isError: true,
+        error: new ApiError("conflict", "busy", 409),
+      }),
+    ).toEqual({
+      status: "failed",
+      message: "AI is already responding in this thread.",
+    });
+
+    expect(
+      selectTriggerAIState({
+        isPending: false,
+        isError: true,
+        error: new ApiError("server", "500", 500),
+      }),
+    ).toEqual({
+      status: "failed",
+      message: "Could not start AI response. Try again.",
+    });
+
+    expect(selectTriggerAIState(IDLE_STATUS)).toEqual({ status: "idle" });
+  });
+
+  it("selectIsAIGenerating returns true when triggering or when a streaming assistant row exists", () => {
+    expect(selectIsAIGenerating([], { status: "idle" })).toBe(false);
+    expect(selectIsAIGenerating([], { status: "triggering" })).toBe(true);
+    expect(
+      selectIsAIGenerating(
+        [
+          makeMessage({
+            id: "ai-1",
+            role: "assistant",
+            senderId: null,
+            senderUsername: null,
+            status: "streaming",
+          }),
+        ],
+        { status: "idle" },
+      ),
+    ).toBe(true);
+    expect(
+      selectIsAIGenerating(
+        [
+          makeMessage({
+            id: "ai-1",
+            role: "assistant",
+            senderId: null,
+            senderUsername: null,
+            status: "complete",
+          }),
+        ],
+        { status: "idle" },
+      ),
+    ).toBe(false);
   });
 });

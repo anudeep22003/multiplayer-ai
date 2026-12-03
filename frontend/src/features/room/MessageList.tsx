@@ -146,7 +146,7 @@ export function MessageList({
             >
               <div className="flex items-baseline gap-2 px-1 text-xs text-muted-foreground">
                 <span className="font-medium text-foreground/80">
-                  {message.senderUsername}
+                  {message.senderLabel}
                 </span>
                 {timeLabel && (
                   <time dateTime={message.createdAt}>{timeLabel}</time>

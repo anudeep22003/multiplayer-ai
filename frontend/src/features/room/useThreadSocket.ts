@@ -70,13 +70,59 @@ export function useThreadSocket({
             return;
           }
 
-          if (event.type === "user_message_created") {
-            activeEventBus.emit({
-              type: "message.confirmed",
-              threadId: event.threadId,
-              message: event.message,
-              source: "ws",
-            });
+          switch (event.type) {
+            case "user_message_created":
+              activeEventBus.emit({
+                type: "message.confirmed",
+                threadId: event.threadId,
+                message: event.message,
+                source: "ws",
+              });
+              break;
+            case "ai_stream_started":
+              activeEventBus.emit({
+                type: "ai.stream.started",
+                threadId: event.threadId,
+                message: {
+                  id: event.messageId,
+                  threadId: event.threadId,
+                  role: "assistant",
+                  senderId: null,
+                  senderUsername: null,
+                  model: event.model,
+                  status: "streaming",
+                  seq: 0,
+                  content: "",
+                  createdAt: event.createdAt,
+                },
+                source: "ws",
+              });
+              break;
+            case "ai_stream_chunk":
+              activeEventBus.emit({
+                type: "ai.stream.chunk",
+                threadId: event.threadId,
+                messageId: event.messageId,
+                delta: event.delta,
+                seq: event.seq,
+              });
+              break;
+            case "ai_stream_completed":
+              activeEventBus.emit({
+                type: "message.confirmed",
+                threadId: event.threadId,
+                message: event.message,
+                source: "ws",
+              });
+              break;
+            case "ai_stream_failed":
+              activeEventBus.emit({
+                type: "ai.stream.failed",
+                threadId: event.threadId,
+                messageId: event.messageId,
+                error: event.error,
+              });
+              break;
           }
         },
         onReconnected() {

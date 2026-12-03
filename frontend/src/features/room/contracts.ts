@@ -132,9 +132,12 @@ export interface ThreadSocketGateway {
 
 export interface MessageViewModel {
   readonly id: MessageId;
-  readonly senderId: UserId;
-  readonly senderUsername: string;
+  readonly role: MessageRole;
+  readonly senderLabel: string;
+  readonly model: string | null;
+  readonly status: MessageStatus;
   readonly isOwnMessage: boolean;
+  readonly isAssistant: boolean;
   readonly content: string;
   readonly createdAt: string;
 }
@@ -151,6 +154,11 @@ export type SendMessageState =
   | { readonly status: "sending" }
   | { readonly status: "failed"; readonly message: string };
 
+export type TriggerAIState =
+  | { readonly status: "idle" }
+  | { readonly status: "triggering" }
+  | { readonly status: "failed"; readonly message: string };
+
 /** Pure derivation functions implemented in `model.ts` and checked at compile time. */
 export interface RoomSelectors {
   selectMessageViewModels(
@@ -159,6 +167,11 @@ export interface RoomSelectors {
   ): ReadonlyArray<MessageViewModel>;
   selectRoomFeedState(status: AsyncRequestStatus): RoomFeedState;
   selectSendMessageState(status: AsyncRequestStatus): SendMessageState;
+  selectTriggerAIState(status: AsyncRequestStatus): TriggerAIState;
+  selectIsAIGenerating(
+    messages: ReadonlyArray<Message>,
+    triggerState: TriggerAIState,
+  ): boolean;
 }
 
 export interface RoomController {
@@ -167,17 +180,22 @@ export interface RoomController {
   readonly messages: ReadonlyArray<MessageViewModel>;
   readonly feedState: RoomFeedState;
   readonly sendState: SendMessageState;
+  readonly triggerAIState: TriggerAIState;
   readonly connectionStatus: SocketConnectionStatus;
 
   // Explicit UI capability flags (Derived from state — UI never guesses)
   readonly canSendMessage: boolean;
+  readonly canTriggerAI: boolean;
+  readonly isAIGenerating: boolean;
   readonly canReconnect: boolean;
   readonly isEmpty: boolean;
 
   // --- WRITE ENDPOINTS (Commands) ---
   /** Resolves `true` on success so the composer clears its draft; `false` preserves draft. */
   sendMessage(content: string): Promise<boolean>;
+  triggerAI(): Promise<void>;
   clearSendError(): void;
+  clearTriggerAIError(): void;
   retryLoadMessages(): void;
   reconnectSocket(): void;
 }

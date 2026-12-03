@@ -2,7 +2,7 @@
  * Pure domain selectors for the Thread Room feature (zero React or DOM imports).
  *
  * Maps persisted `Message` records and TanStack Query statuses into view models
- * and discriminated UI states (`RoomFeedState`, `SendMessageState`).
+ * and discriminated UI states (`RoomFeedState`, `SendMessageState`, `TriggerAIState`).
  */
 
 import { ApiError } from "@/api/client";
@@ -13,6 +13,7 @@ import type {
   RoomFeedState,
   RoomSelectors,
   SendMessageState,
+  TriggerAIState,
 } from "./contracts";
 
 function formatRoomError(error: unknown, fallback: string): string {
@@ -24,6 +25,8 @@ function formatRoomError(error: unknown, fallback: string): string {
         return "Your session expired. Log in again to continue.";
       case "forbidden":
         return "You do not have access to this thread.";
+      case "conflict":
+        return "AI is already responding in this thread.";
       case "invalid_response":
         return error.message;
       default:
@@ -38,14 +41,20 @@ export function selectMessageViewModels(
   messages: ReadonlyArray<Message>,
   currentUserId: UserId,
 ): ReadonlyArray<MessageViewModel> {
-  return messages.map((message) => ({
-    id: message.id,
-    senderId: message.senderId ?? "ai",
-    senderUsername: message.senderUsername ?? "AI",
-    isOwnMessage: message.senderId === currentUserId,
-    content: message.content,
-    createdAt: message.createdAt,
-  }));
+  return messages.map((message) => {
+    const isAssistant = message.role === "assistant";
+    return {
+      id: message.id,
+      role: message.role,
+      senderLabel: isAssistant ? "AI" : (message.senderUsername ?? "Unknown"),
+      model: message.model,
+      status: message.status,
+      isOwnMessage: !isAssistant && message.senderId === currentUserId,
+      isAssistant,
+      content: message.content,
+      createdAt: message.createdAt,
+    };
+  });
 }
 
 export function selectRoomFeedState(status: AsyncRequestStatus): RoomFeedState {
@@ -102,10 +111,45 @@ export function selectSendMessageState(
   return { status: "idle" };
 }
 
+export function selectTriggerAIState(
+  status: AsyncRequestStatus,
+): TriggerAIState {
+  if (status.isPending) {
+    return { status: "triggering" };
+  }
+
+  if (status.isError) {
+    return {
+      status: "failed",
+      message: formatRoomError(
+        status.error,
+        "Could not start AI response. Try again.",
+      ),
+    };
+  }
+
+  return { status: "idle" };
+}
+
+export function selectIsAIGenerating(
+  messages: ReadonlyArray<Message>,
+  triggerState: TriggerAIState,
+): boolean {
+  if (triggerState.status === "triggering") {
+    return true;
+  }
+
+  return messages.some(
+    (message) => message.role === "assistant" && message.status === "streaming",
+  );
+}
+
 // Compile-time guard: fails `tsc` if any selector drifts from `RoomSelectors` in contracts.ts.
 const _contractCheck: RoomSelectors = {
   selectMessageViewModels,
   selectRoomFeedState,
   selectSendMessageState,
+  selectTriggerAIState,
+  selectIsAIGenerating,
 };
 void _contractCheck;

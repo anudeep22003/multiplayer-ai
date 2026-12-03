@@ -3,8 +3,9 @@
  *
  * Abstraction purpose:
  * - Coordinates TanStack Query reads for `roomQueryKeys.messages(threadId)`,
- *   REST message creation via `RoomGateway`, and live server push via `useThreadSocket`.
- * - Emits `message.confirmed` onto the central `EventBus` so BOTH Room's messages
+ *   REST message creation & AI triggering via `RoomGateway`, and live server
+ *   push via `useThreadSocket`.
+ * - Emits domain events onto the central `EventBus` so BOTH Room's messages
  *   cache and Lobby's sidebar thread order stay in sync without sibling imports.
  */
 
@@ -19,9 +20,11 @@ import type {
   ThreadSocketGateway,
 } from "./contracts";
 import {
+  selectIsAIGenerating,
   selectMessageViewModels,
   selectRoomFeedState,
   selectSendMessageState,
+  selectTriggerAIState,
 } from "./model";
 import { useThreadSocket } from "./useThreadSocket";
 
@@ -58,14 +61,29 @@ export function useRoomController(
     },
   });
 
+  const triggerAIMutation = useMutation({
+    mutationFn: () => gateway.triggerAI(threadId),
+    onSuccess: (message) => {
+      eventBus.emit({
+        type: "ai.stream.started",
+        threadId,
+        message,
+        source: "rest",
+      });
+    },
+  });
+
+  const rawMessages = messagesQuery.data ?? [];
   const feedState = selectRoomFeedState(messagesQuery);
   const sendState = selectSendMessageState(sendMutation);
-  const messages = selectMessageViewModels(
-    messagesQuery.data ?? [],
-    currentUserId,
-  );
+  const triggerAIState = selectTriggerAIState(triggerAIMutation);
+  const messages = selectMessageViewModels(rawMessages, currentUserId);
+  const isAIGenerating = selectIsAIGenerating(rawMessages, triggerAIState);
+  const isEmpty = feedState.status === "ready" && messages.length === 0;
   const canSendMessage =
     feedState.status === "ready" && sendState.status !== "sending";
+  const canTriggerAI =
+    feedState.status === "ready" && !isEmpty && !isAIGenerating;
 
   // Gate WebSocket $connect on `feedState.status === "ready"` so 403/400 routes
   // never trigger unnecessary WsHandler Lambda invocations.
@@ -92,9 +110,27 @@ export function useRoomController(
     }
   }
 
+  async function triggerAI(): Promise<void> {
+    if (!canTriggerAI) {
+      return;
+    }
+
+    try {
+      await triggerAIMutation.mutateAsync();
+    } catch {
+      // Error state is recorded on `triggerAIMutation` for AskAIBar to surface.
+    }
+  }
+
   function clearSendError() {
     if (sendMutation.isError) {
       sendMutation.reset();
+    }
+  }
+
+  function clearTriggerAIError() {
+    if (triggerAIMutation.isError) {
+      triggerAIMutation.reset();
     }
   }
 
@@ -107,12 +143,17 @@ export function useRoomController(
     messages,
     feedState,
     sendState,
+    triggerAIState,
     connectionStatus,
     canSendMessage,
+    canTriggerAI,
+    isAIGenerating,
     canReconnect: connectionStatus === "disconnected",
-    isEmpty: feedState.status === "ready" && messages.length === 0,
+    isEmpty,
     sendMessage,
+    triggerAI,
     clearSendError,
+    clearTriggerAIError,
     retryLoadMessages,
     reconnectSocket: reconnect,
   };
