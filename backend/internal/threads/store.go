@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/anudeep22003/multiplayer-ai/internal/db"
 	"github.com/jackc/pgx/v5"
@@ -24,6 +25,40 @@ func NewPostgresStore(pool *pgxpool.Pool, queries *db.Queries) *PostgresStore {
 	}
 }
 
+func threadFromFields(id, title, inviteToken, createdBy, aiStatus string, createdAt, updatedAt time.Time) db.Thread {
+	return db.Thread{
+		ID:          id,
+		Title:       title,
+		InviteToken: inviteToken,
+		CreatedBy:   createdBy,
+		AiStatus:    aiStatus,
+		CreatedAt:   createdAt,
+		UpdatedAt:   updatedAt,
+	}
+}
+
+func messageFromFields(
+	id, threadID, role string,
+	senderID, senderUsername, model *string,
+	status string,
+	seq int32,
+	content string,
+	createdAt time.Time,
+) Message {
+	return Message{
+		ID:             id,
+		ThreadID:       threadID,
+		Role:           role,
+		SenderID:       senderID,
+		SenderUsername: senderUsername,
+		Model:          model,
+		Status:         status,
+		Seq:            seq,
+		Content:        content,
+		CreatedAt:      createdAt,
+	}
+}
+
 // CreateThreadWithParticipant creates a thread and adds its creator as a
 // participant inside a single database transaction.
 func (s *PostgresStore) CreateThreadWithParticipant(ctx context.Context, title, inviteToken, userID string) (db.Thread, error) {
@@ -35,7 +70,7 @@ func (s *PostgresStore) CreateThreadWithParticipant(ctx context.Context, title, 
 
 	qtx := s.queries.WithTx(tx)
 
-	thread, err := qtx.CreateThread(ctx, db.CreateThreadParams{
+	row, err := qtx.CreateThread(ctx, db.CreateThreadParams{
 		Title:       title,
 		InviteToken: inviteToken,
 		CreatedBy:   userID,
@@ -45,7 +80,7 @@ func (s *PostgresStore) CreateThreadWithParticipant(ctx context.Context, title, 
 	}
 
 	if err := qtx.AddThreadParticipant(ctx, db.AddThreadParticipantParams{
-		ThreadID: thread.ID,
+		ThreadID: row.ID,
 		UserID:   userID,
 	}); err != nil {
 		return db.Thread{}, fmt.Errorf("add creator participant: %w", err)
@@ -55,14 +90,18 @@ func (s *PostgresStore) CreateThreadWithParticipant(ctx context.Context, title, 
 		return db.Thread{}, fmt.Errorf("commit tx: %w", err)
 	}
 
-	return thread, nil
+	return threadFromFields(row.ID, row.Title, row.InviteToken, row.CreatedBy, row.AiStatus, row.CreatedAt, row.UpdatedAt), nil
 }
 
 // ListUserThreads returns all threads the user participates in, ordered by updated_at DESC.
 func (s *PostgresStore) ListUserThreads(ctx context.Context, userID string) ([]db.Thread, error) {
-	threads, err := s.queries.ListThreadsByUser(ctx, userID)
+	rows, err := s.queries.ListThreadsByUser(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list user threads: %w", err)
+	}
+	threads := make([]db.Thread, 0, len(rows))
+	for _, r := range rows {
+		threads = append(threads, threadFromFields(r.ID, r.Title, r.InviteToken, r.CreatedBy, r.AiStatus, r.CreatedAt, r.UpdatedAt))
 	}
 	return threads, nil
 }
@@ -70,7 +109,7 @@ func (s *PostgresStore) ListUserThreads(ctx context.Context, userID string) ([]d
 // JoinThreadByToken looks up a thread by inviteToken and idempotently adds userID
 // as a participant. Returns ErrNotFound if no thread matches inviteToken.
 func (s *PostgresStore) JoinThreadByToken(ctx context.Context, inviteToken, userID string) (db.Thread, error) {
-	thread, err := s.queries.GetThreadByInviteToken(ctx, inviteToken)
+	row, err := s.queries.GetThreadByInviteToken(ctx, inviteToken)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return db.Thread{}, ErrNotFound
@@ -79,13 +118,13 @@ func (s *PostgresStore) JoinThreadByToken(ctx context.Context, inviteToken, user
 	}
 
 	if err := s.queries.AddThreadParticipant(ctx, db.AddThreadParticipantParams{
-		ThreadID: thread.ID,
+		ThreadID: row.ID,
 		UserID:   userID,
 	}); err != nil {
 		return db.Thread{}, fmt.Errorf("add participant: %w", err)
 	}
 
-	return thread, nil
+	return threadFromFields(row.ID, row.Title, row.InviteToken, row.CreatedBy, row.AiStatus, row.CreatedAt, row.UpdatedAt), nil
 }
 
 // IsParticipant reports whether userID is a participant of threadID.
@@ -109,14 +148,9 @@ func (s *PostgresStore) ListMessages(ctx context.Context, threadID string) ([]Me
 
 	messages := make([]Message, 0, len(rows))
 	for _, r := range rows {
-		messages = append(messages, Message{
-			ID:             r.ID,
-			ThreadID:       r.ThreadID,
-			SenderID:       r.SenderID,
-			SenderUsername: r.SenderUsername,
-			Content:        r.Content,
-			CreatedAt:      r.CreatedAt,
-		})
+		messages = append(messages, messageFromFields(
+			r.ID, r.ThreadID, r.Role, r.SenderID, r.SenderUsername, r.Model, r.Status, r.Seq, r.Content, r.CreatedAt,
+		))
 	}
 	return messages, nil
 }
@@ -134,7 +168,7 @@ func (s *PostgresStore) CreateMessageAndTouchThread(ctx context.Context, threadI
 
 	row, err := qtx.CreateMessage(ctx, db.CreateMessageParams{
 		ThreadID: threadID,
-		SenderID: senderID,
+		SenderID: &senderID,
 		Content:  content,
 	})
 	if err != nil {
@@ -149,12 +183,7 @@ func (s *PostgresStore) CreateMessageAndTouchThread(ctx context.Context, threadI
 		return Message{}, fmt.Errorf("commit tx: %w", err)
 	}
 
-	return Message{
-		ID:             row.ID,
-		ThreadID:       row.ThreadID,
-		SenderID:       row.SenderID,
-		SenderUsername: row.SenderUsername,
-		Content:        row.Content,
-		CreatedAt:      row.CreatedAt,
-	}, nil
+	return messageFromFields(
+		row.ID, row.ThreadID, row.Role, row.SenderID, row.SenderUsername, row.Model, row.Status, row.Seq, row.Content, row.CreatedAt,
+	), nil
 }

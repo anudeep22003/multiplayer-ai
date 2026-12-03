@@ -20,6 +20,8 @@ import (
 	"github.com/anudeep22003/multiplayer-ai/internal/ws"
 )
 
+func strPtr(s string) *string { return &s }
+
 type stubService struct {
 	createThreadFn  func(ctx context.Context, userID, title string) (db.Thread, error)
 	listThreadsFn   func(ctx context.Context, userID string) ([]db.Thread, error)
@@ -87,7 +89,7 @@ func TestCreateThread(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.ID == "" || got.Title != "Sprint Planning" || got.InviteToken != "abc123token" || got.CreatedBy != userID {
+		if got.ID == "" || got.Title != "Sprint Planning" || got.InviteToken != "abc123token" || got.CreatedBy != userID || got.AIStatus != threadssvc.AIStatusIdle {
 			t.Fatalf("unexpected response: %+v", got)
 		}
 	})
@@ -497,7 +499,16 @@ func TestListMessages(t *testing.T) {
 					t.Fatalf("got (%q, %q)", tid, uid)
 				}
 				return []threadssvc.Message{
-					{ID: "m-1", ThreadID: tid, SenderID: uid, SenderUsername: "alice", Content: "hello", CreatedAt: now},
+					{
+						ID:             "m-1",
+						ThreadID:       tid,
+						Role:           threadssvc.RoleUser,
+						SenderID:       strPtr(uid),
+						SenderUsername: strPtr("alice"),
+						Status:         threadssvc.MessageStatusComplete,
+						Content:        "hello",
+						CreatedAt:      now,
+					},
 				}, nil
 			},
 		}
@@ -515,7 +526,7 @@ func TestListMessages(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if len(got.Messages) != 1 || got.Messages[0].SenderUsername != "alice" || got.Messages[0].Content != "hello" {
+		if len(got.Messages) != 1 || got.Messages[0].SenderUsername == nil || *got.Messages[0].SenderUsername != "alice" || got.Messages[0].Content != "hello" {
 			t.Fatalf("unexpected messages: %+v", got.Messages)
 		}
 	})
@@ -630,8 +641,8 @@ func TestListMessagesIntegration(t *testing.T) {
 	if len(got.Messages) != 2 || got.Messages[0].Content != "first" || got.Messages[1].Content != "second" {
 		t.Fatalf("unexpected messages: %+v", got.Messages)
 	}
-	if got.Messages[0].SenderUsername != alice.Username {
-		t.Fatalf("senderUsername = %q, want %q", got.Messages[0].SenderUsername, alice.Username)
+	if got.Messages[0].SenderUsername == nil || *got.Messages[0].SenderUsername != alice.Username {
+		t.Fatalf("senderUsername = %v, want %q", got.Messages[0].SenderUsername, alice.Username)
 	}
 }
 
@@ -666,8 +677,10 @@ func TestCreateMessage(t *testing.T) {
 				return threadssvc.Message{
 					ID:             "m-1",
 					ThreadID:       tid,
-					SenderID:       uid,
-					SenderUsername: "alice",
+					Role:           threadssvc.RoleUser,
+					SenderID:       strPtr(uid),
+					SenderUsername: strPtr("alice"),
+					Status:         threadssvc.MessageStatusComplete,
 					Content:        content,
 					CreatedAt:      now,
 				}, nil
@@ -687,7 +700,7 @@ func TestCreateMessage(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.Message.ID != "m-1" || got.Message.SenderUsername != "alice" || got.Message.Content != "hello" {
+		if got.Message.ID != "m-1" || got.Message.SenderUsername == nil || *got.Message.SenderUsername != "alice" || got.Message.Content != "hello" {
 			t.Fatalf("unexpected response: %+v", got)
 		}
 	})
@@ -821,7 +834,7 @@ func TestCreateMessageIntegration(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Message.ID == "" || got.Message.Content != "Hello multiplayer!" || got.Message.SenderUsername != alice.Username {
+	if got.Message.ID == "" || got.Message.Content != "Hello multiplayer!" || got.Message.SenderUsername == nil || *got.Message.SenderUsername != alice.Username {
 		t.Fatalf("unexpected message: %+v", got.Message)
 	}
 
@@ -844,7 +857,7 @@ func TestCreateMessageIntegration(t *testing.T) {
 	if err := json.Unmarshal(spy.calls[0].payload, &frame); err != nil {
 		t.Fatalf("unmarshal broadcast frame: %v", err)
 	}
-	if frame.Type != "user_message_created" || frame.ThreadID != thread.ID || frame.Message.ID != got.Message.ID || frame.Message.SenderUsername != alice.Username {
+	if frame.Type != "user_message_created" || frame.ThreadID != thread.ID || frame.Message.ID != got.Message.ID || frame.Message.SenderUsername == nil || *frame.Message.SenderUsername != alice.Username {
 		t.Fatalf("unexpected broadcast frame: %+v", frame)
 	}
 }

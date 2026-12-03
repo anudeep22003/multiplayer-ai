@@ -12,15 +12,19 @@ import (
 
 const createMessage = `-- name: CreateMessage :one
 WITH inserted AS (
-    INSERT INTO messages (thread_id, sender_id, content)
-    VALUES ($1, $2, $3)
-    RETURNING id, thread_id, sender_id, content, created_at
+    INSERT INTO messages (thread_id, role, sender_id, content)
+    VALUES ($1, 'user', $2, $3)
+    RETURNING id, thread_id, role, sender_id, model, status, seq, content, created_at
 )
 SELECT
     i.id,
     i.thread_id,
+    i.role,
     i.sender_id,
-    COALESCE(u.username, '')::text AS sender_username,
+    u.username AS sender_username,
+    i.model,
+    i.status,
+    i.seq,
     i.content,
     i.created_at
 FROM inserted i
@@ -29,15 +33,19 @@ LEFT JOIN users u ON u.id = i.sender_id
 
 type CreateMessageParams struct {
 	ThreadID string
-	SenderID string
+	SenderID *string
 	Content  string
 }
 
 type CreateMessageRow struct {
 	ID             string
 	ThreadID       string
-	SenderID       string
-	SenderUsername string
+	Role           string
+	SenderID       *string
+	SenderUsername *string
+	Model          *string
+	Status         string
+	Seq            int32
 	Content        string
 	CreatedAt      time.Time
 }
@@ -48,8 +56,12 @@ func (q *Queries) CreateMessage(ctx context.Context, arg CreateMessageParams) (C
 	err := row.Scan(
 		&i.ID,
 		&i.ThreadID,
+		&i.Role,
 		&i.SenderID,
 		&i.SenderUsername,
+		&i.Model,
+		&i.Status,
+		&i.Seq,
 		&i.Content,
 		&i.CreatedAt,
 	)
@@ -60,8 +72,12 @@ const listMessagesByThread = `-- name: ListMessagesByThread :many
 SELECT
     m.id,
     m.thread_id,
+    m.role,
     m.sender_id,
-    COALESCE(u.username, '')::text AS sender_username,
+    u.username AS sender_username,
+    m.model,
+    m.status,
+    m.seq,
     m.content,
     m.created_at
 FROM messages m
@@ -73,8 +89,12 @@ ORDER BY m.created_at ASC, m.id ASC
 type ListMessagesByThreadRow struct {
 	ID             string
 	ThreadID       string
-	SenderID       string
-	SenderUsername string
+	Role           string
+	SenderID       *string
+	SenderUsername *string
+	Model          *string
+	Status         string
+	Seq            int32
 	Content        string
 	CreatedAt      time.Time
 }
@@ -91,8 +111,12 @@ func (q *Queries) ListMessagesByThread(ctx context.Context, threadID string) ([]
 		if err := rows.Scan(
 			&i.ID,
 			&i.ThreadID,
+			&i.Role,
 			&i.SenderID,
 			&i.SenderUsername,
+			&i.Model,
+			&i.Status,
+			&i.Seq,
 			&i.Content,
 			&i.CreatedAt,
 		); err != nil {

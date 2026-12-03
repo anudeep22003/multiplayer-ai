@@ -33,16 +33,22 @@ type threadResponse struct {
 	Title       string    `json:"title"`
 	InviteToken string    `json:"inviteToken"`
 	CreatedBy   string    `json:"createdBy"`
+	AIStatus    string    `json:"aiStatus"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 func toThreadResponse(t db.Thread) threadResponse {
+	aiStatus := t.AiStatus
+	if aiStatus == "" {
+		aiStatus = threadssvc.AIStatusIdle
+	}
 	return threadResponse{
 		ID:          t.ID,
 		Title:       t.Title,
 		InviteToken: t.InviteToken,
 		CreatedBy:   t.CreatedBy,
+		AIStatus:    aiStatus,
 		CreatedAt:   t.CreatedAt,
 		UpdatedAt:   t.UpdatedAt,
 	}

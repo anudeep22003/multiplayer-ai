@@ -11,18 +11,25 @@ import (
 type Message struct {
 	ID        string
 	ThreadID  string
-	SenderID  string
+	SenderID  *string
 	Content   string
 	CreatedAt time.Time
+	Role      string
+	Model     *string
+	Status    string
+	Seq       int32
 }
 
 type Thread struct {
-	ID          string
-	Title       string
-	InviteToken string
-	CreatedBy   string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID              string
+	Title           string
+	InviteToken     string
+	CreatedBy       string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	AiStatus        string
+	AiLockedAt      *time.Time
+	AiLockMessageID *string
 }
 
 type ThreadParticipant struct {

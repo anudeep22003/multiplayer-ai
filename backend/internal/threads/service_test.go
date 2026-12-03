@@ -12,6 +12,8 @@ import (
 	"github.com/anudeep22003/multiplayer-ai/internal/ws"
 )
 
+func strPtr(s string) *string { return &s }
+
 type spyBroadcaster struct {
 	calls []struct {
 		threadID string
@@ -202,7 +204,7 @@ func TestServiceListMessages(t *testing.T) {
 	})
 
 	t.Run("returns messages for participant", func(t *testing.T) {
-		want := []Message{{ID: "m-1", ThreadID: "t-1", SenderID: "u-1", SenderUsername: "alice", Content: "hi"}}
+		want := []Message{{ID: "m-1", ThreadID: "t-1", Role: RoleUser, SenderID: strPtr("u-1"), SenderUsername: strPtr("alice"), Status: MessageStatusComplete, Content: "hi"}}
 		store := &stubStore{
 			isParticipantFn: func(context.Context, string, string) (bool, error) {
 				return true, nil
@@ -219,7 +221,7 @@ func TestServiceListMessages(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ListMessages() error = %v", err)
 		}
-		if len(got) != 1 || got[0].ID != "m-1" || got[0].SenderUsername != "alice" {
+		if len(got) != 1 || got[0].ID != "m-1" || got[0].SenderUsername == nil || *got[0].SenderUsername != "alice" {
 			t.Fatalf("got = %+v, want %+v", got, want)
 		}
 	})
@@ -271,8 +273,10 @@ func TestServiceCreateMessage(t *testing.T) {
 				return Message{
 					ID:             "m-1",
 					ThreadID:       threadID,
-					SenderID:       senderID,
-					SenderUsername: "alice",
+					Role:           RoleUser,
+					SenderID:       strPtr(senderID),
+					SenderUsername: strPtr("alice"),
+					Status:         MessageStatusComplete,
 					Content:        content,
 					CreatedAt:      now,
 				}, nil
@@ -284,7 +288,7 @@ func TestServiceCreateMessage(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateMessage() error = %v", err)
 		}
-		if gotContent != "hello world" || msg.Content != "hello world" || msg.SenderUsername != "alice" {
+		if gotContent != "hello world" || msg.Content != "hello world" || msg.SenderUsername == nil || *msg.SenderUsername != "alice" {
 			t.Fatalf("unexpected message: %+v", msg)
 		}
 		if len(spy.calls) != 1 || spy.calls[0].threadID != "t-1" {
@@ -299,7 +303,7 @@ func TestServiceCreateMessage(t *testing.T) {
 		if err := json.Unmarshal(spy.calls[0].payload, &frame); err != nil {
 			t.Fatalf("unmarshal broadcast payload: %v", err)
 		}
-		if frame.Type != "user_message_created" || frame.ThreadID != "t-1" || frame.Message.ID != "m-1" || frame.Message.SenderUsername != "alice" {
+		if frame.Type != "user_message_created" || frame.ThreadID != "t-1" || frame.Message.ID != "m-1" || frame.Message.SenderUsername == nil || *frame.Message.SenderUsername != "alice" {
 			t.Fatalf("unexpected broadcast frame: %+v", frame)
 		}
 	})
@@ -311,7 +315,7 @@ func TestServiceCreateMessage(t *testing.T) {
 				return true, nil
 			},
 			createMessageFn: func(_ context.Context, threadID, senderID, content string) (Message, error) {
-				return Message{ID: "m-2", ThreadID: threadID, SenderID: senderID, Content: content}, nil
+				return Message{ID: "m-2", ThreadID: threadID, Role: RoleUser, SenderID: strPtr(senderID), Status: MessageStatusComplete, Content: content}, nil
 			},
 		}
 

@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"time"
 )
 
 const addThreadParticipant = `-- name: AddThreadParticipant :exec
@@ -28,7 +29,7 @@ func (q *Queries) AddThreadParticipant(ctx context.Context, arg AddThreadPartici
 const createThread = `-- name: CreateThread :one
 INSERT INTO threads (title, invite_token, created_by)
 VALUES ($1, $2, $3)
-RETURNING id, title, invite_token, created_by, created_at, updated_at
+RETURNING id, title, invite_token, created_by, ai_status, created_at, updated_at
 `
 
 type CreateThreadParams struct {
@@ -37,14 +38,25 @@ type CreateThreadParams struct {
 	CreatedBy   string
 }
 
-func (q *Queries) CreateThread(ctx context.Context, arg CreateThreadParams) (Thread, error) {
+type CreateThreadRow struct {
+	ID          string
+	Title       string
+	InviteToken string
+	CreatedBy   string
+	AiStatus    string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) CreateThread(ctx context.Context, arg CreateThreadParams) (CreateThreadRow, error) {
 	row := q.db.QueryRow(ctx, createThread, arg.Title, arg.InviteToken, arg.CreatedBy)
-	var i Thread
+	var i CreateThreadRow
 	err := row.Scan(
 		&i.ID,
 		&i.Title,
 		&i.InviteToken,
 		&i.CreatedBy,
+		&i.AiStatus,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -52,19 +64,30 @@ func (q *Queries) CreateThread(ctx context.Context, arg CreateThreadParams) (Thr
 }
 
 const getThreadByInviteToken = `-- name: GetThreadByInviteToken :one
-SELECT id, title, invite_token, created_by, created_at, updated_at
+SELECT id, title, invite_token, created_by, ai_status, created_at, updated_at
 FROM threads
 WHERE invite_token = $1
 `
 
-func (q *Queries) GetThreadByInviteToken(ctx context.Context, inviteToken string) (Thread, error) {
+type GetThreadByInviteTokenRow struct {
+	ID          string
+	Title       string
+	InviteToken string
+	CreatedBy   string
+	AiStatus    string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) GetThreadByInviteToken(ctx context.Context, inviteToken string) (GetThreadByInviteTokenRow, error) {
 	row := q.db.QueryRow(ctx, getThreadByInviteToken, inviteToken)
-	var i Thread
+	var i GetThreadByInviteTokenRow
 	err := row.Scan(
 		&i.ID,
 		&i.Title,
 		&i.InviteToken,
 		&i.CreatedBy,
+		&i.AiStatus,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -92,27 +115,38 @@ func (q *Queries) IsThreadParticipant(ctx context.Context, arg IsThreadParticipa
 }
 
 const listThreadsByUser = `-- name: ListThreadsByUser :many
-SELECT t.id, t.title, t.invite_token, t.created_by, t.created_at, t.updated_at
+SELECT t.id, t.title, t.invite_token, t.created_by, t.ai_status, t.created_at, t.updated_at
 FROM threads t
 INNER JOIN thread_participants tp ON tp.thread_id = t.id
 WHERE tp.user_id = $1
 ORDER BY t.updated_at DESC, t.id DESC
 `
 
-func (q *Queries) ListThreadsByUser(ctx context.Context, userID string) ([]Thread, error) {
+type ListThreadsByUserRow struct {
+	ID          string
+	Title       string
+	InviteToken string
+	CreatedBy   string
+	AiStatus    string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) ListThreadsByUser(ctx context.Context, userID string) ([]ListThreadsByUserRow, error) {
 	rows, err := q.db.Query(ctx, listThreadsByUser, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Thread{}
+	items := []ListThreadsByUserRow{}
 	for rows.Next() {
-		var i Thread
+		var i ListThreadsByUserRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Title,
 			&i.InviteToken,
 			&i.CreatedBy,
+			&i.AiStatus,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {

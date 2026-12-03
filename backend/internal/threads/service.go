@@ -18,12 +18,28 @@ var (
 	ErrInvalidInput = errors.New("invalid input")
 )
 
-// Message represents a thread message hydrated with its sender's username.
+const (
+	RoleUser      = "user"
+	RoleAssistant = "assistant"
+
+	MessageStatusStreaming = "streaming"
+	MessageStatusComplete  = "complete"
+	MessageStatusFailed    = "failed"
+
+	AIStatusIdle       = "idle"
+	AIStatusGenerating = "generating"
+)
+
+// Message represents a thread message (user or assistant) hydrated with sender metadata.
 type Message struct {
 	ID             string    `json:"id"`
 	ThreadID       string    `json:"threadId"`
-	SenderID       string    `json:"senderId"`
-	SenderUsername string    `json:"senderUsername"`
+	Role           string    `json:"role"`
+	SenderID       *string   `json:"senderId"`
+	SenderUsername *string   `json:"senderUsername"`
+	Model          *string   `json:"model"`
+	Status         string    `json:"status"`
+	Seq            int32     `json:"seq"`
 	Content        string    `json:"content"`
 	CreatedAt      time.Time `json:"createdAt"`
 }
