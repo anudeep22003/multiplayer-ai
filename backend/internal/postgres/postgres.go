@@ -10,7 +10,7 @@ import (
 )
 
 // NewPool creates a configured PostgreSQL connection pool and verifies connectivity.
-func NewPool(ctx context.Context, cfg *internal.Config) (*pgxpool.Pool, error) {
+func NewPool(ctx context.Context, cfg internal.DBConfig) (*pgxpool.Pool, error) {
 	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse postgres config: %w", err)

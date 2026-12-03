@@ -99,8 +99,8 @@ func TestLoginIntegration(t *testing.T) {
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL not set")
 	}
-	cfg := internal.Config{DatabaseURL: dsn, DBMaxConns: 1, DBConnectTimeout: 5 * time.Second}
-	pool, err := postgres.NewPool(t.Context(), &cfg)
+	cfg := internal.DBConfig{DatabaseURL: dsn, DBMaxConns: 1, DBConnectTimeout: 5 * time.Second}
+	pool, err := postgres.NewPool(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

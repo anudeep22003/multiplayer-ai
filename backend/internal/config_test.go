@@ -5,22 +5,22 @@ import (
 	"time"
 )
 
-func TestLoad(t *testing.T) {
-	t.Run("missing DATABASE_URL returns error", func(t *testing.T) {
+func TestLoadConfig(t *testing.T) {
+	t.Run("DBConfig missing DATABASE_URL returns error", func(t *testing.T) {
 		t.Setenv("DATABASE_URL", "")
 
-		if _, err := Load(); err == nil {
+		if _, err := LoadConfig[DBConfig](); err == nil {
 			t.Fatal("expected error when DATABASE_URL is empty, got nil")
 		}
 	})
 
-	t.Run("loads required DATABASE_URL and pool defaults", func(t *testing.T) {
+	t.Run("DBConfig loads required DATABASE_URL and pool defaults", func(t *testing.T) {
 		wantDSN := "postgres://multiplayer_ai:multiplayer_ai@localhost:5432/multiplayer_ai?sslmode=disable"
 		t.Setenv("DATABASE_URL", wantDSN)
 
-		cfg, err := Load()
+		cfg, err := LoadConfig[DBConfig]()
 		if err != nil {
-			t.Fatalf("Load() unexpected error: %v", err)
+			t.Fatalf("LoadConfig[DBConfig]() unexpected error: %v", err)
 		}
 
 		if cfg.DatabaseURL != wantDSN {
@@ -41,25 +41,62 @@ func TestLoad(t *testing.T) {
 		if cfg.DBConnectTimeout != 5*time.Second {
 			t.Errorf("DBConnectTimeout = %v, want 5s", cfg.DBConnectTimeout)
 		}
-		if cfg.ConnectionsTable != "" || cfg.WSManagementEndpoint != "" {
-			t.Errorf("WS fields = (%q, %q), want empty defaults", cfg.ConnectionsTable, cfg.WSManagementEndpoint)
+	})
+
+	t.Run("ServerConfig loads defaults without requiring DATABASE_URL or AWS env vars", func(t *testing.T) {
+		t.Setenv("DATABASE_URL", "")
+		t.Setenv("CONNECTIONS_TABLE", "")
+		t.Setenv("WS_MANAGEMENT_ENDPOINT", "")
+
+		cfg, err := LoadConfig[ServerConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[ServerConfig]() unexpected error: %v", err)
+		}
+		if cfg.Host != "0.0.0.0" || cfg.Port != 8080 {
+			t.Errorf("Host:Port = %s:%d, want 0.0.0.0:8080", cfg.Host, cfg.Port)
+		}
+		if cfg.ReadTimeout != 10*time.Second || cfg.WriteTimeout != 10*time.Second || cfg.IdleTimeout != 60*time.Second {
+			t.Errorf("timeouts = (%v, %v, %v), want (10s, 10s, 60s)", cfg.ReadTimeout, cfg.WriteTimeout, cfg.IdleTimeout)
 		}
 	})
 
-	t.Run("loads optional AWS WebSocket fields when set", func(t *testing.T) {
-		t.Setenv("DATABASE_URL", "postgres://multiplayer_ai:multiplayer_ai@localhost:5432/multiplayer_ai?sslmode=disable")
+	t.Run("WSPushConfig requires both CONNECTIONS_TABLE and WS_MANAGEMENT_ENDPOINT", func(t *testing.T) {
 		t.Setenv("CONNECTIONS_TABLE", "multiplayer-ai-dev-wsConnections")
-		t.Setenv("WS_MANAGEMENT_ENDPOINT", "https://abc123.execute-api.us-east-2.amazonaws.com/$default")
+		t.Setenv("WS_MANAGEMENT_ENDPOINT", "")
 
-		cfg, err := Load()
+		if _, err := LoadConfig[WSPushConfig](); err == nil {
+			t.Fatal("expected error when WS_MANAGEMENT_ENDPOINT is empty, got nil")
+		}
+
+		t.Setenv("WS_MANAGEMENT_ENDPOINT", "https://abc123.execute-api.us-east-2.amazonaws.com/$default")
+		cfg, err := LoadConfig[WSPushConfig]()
 		if err != nil {
-			t.Fatalf("Load() unexpected error: %v", err)
+			t.Fatalf("LoadConfig[WSPushConfig]() unexpected error: %v", err)
 		}
 		if cfg.ConnectionsTable != "multiplayer-ai-dev-wsConnections" {
 			t.Errorf("ConnectionsTable = %q, want %q", cfg.ConnectionsTable, "multiplayer-ai-dev-wsConnections")
 		}
 		if cfg.WSManagementEndpoint != "https://abc123.execute-api.us-east-2.amazonaws.com/$default" {
 			t.Errorf("WSManagementEndpoint = %q, want %q", cfg.WSManagementEndpoint, "https://abc123.execute-api.us-east-2.amazonaws.com/$default")
+		}
+	})
+
+	t.Run("composite binary config parses embedded structs together", func(t *testing.T) {
+		type apiConfig struct {
+			DBConfig
+			WSPushConfig
+		}
+		wantDSN := "postgres://multiplayer_ai:multiplayer_ai@localhost:5432/multiplayer_ai?sslmode=disable"
+		t.Setenv("DATABASE_URL", wantDSN)
+		t.Setenv("CONNECTIONS_TABLE", "tbl")
+		t.Setenv("WS_MANAGEMENT_ENDPOINT", "https://ws.example.com/$default")
+
+		cfg, err := LoadConfig[apiConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[apiConfig]() unexpected error: %v", err)
+		}
+		if cfg.DatabaseURL != wantDSN || cfg.ConnectionsTable != "tbl" {
+			t.Errorf("unexpected composite config: %+v", cfg)
 		}
 	})
 }

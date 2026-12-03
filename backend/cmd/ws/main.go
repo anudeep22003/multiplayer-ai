@@ -70,22 +70,24 @@ func newHandler(hooks *ws.ConnectionHooks) func(context.Context, events.APIGatew
 	}
 }
 
+type config struct {
+	internal.DBConfig
+	ConnectionsTable string `env:"CONNECTIONS_TABLE,notEmpty"`
+}
+
 func main() {
 	if err := godotenv.Load(".env.local"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		log.Fatalf("load .env.local: %v", err)
 	}
 
-	cfg, err := internal.Load()
+	cfg, err := internal.LoadConfig[config]()
 	if err != nil {
-		log.Fatal("invalid application configuration")
-	}
-	if cfg.ConnectionsTable == "" {
-		log.Fatal("CONNECTIONS_TABLE must be set")
+		log.Fatalf("invalid application configuration: %v", err)
 	}
 
 	ctx := context.Background()
 
-	pool, err := postgres.NewPool(ctx, &cfg)
+	pool, err := postgres.NewPool(ctx, cfg.DBConfig)
 	if err != nil {
 		log.Fatal("could not initialize PostgreSQL pool")
 	}

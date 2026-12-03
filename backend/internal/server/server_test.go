@@ -11,7 +11,7 @@ import (
 func TestNew(t *testing.T) {
 	t.Parallel()
 
-	cfg := internal.Config{
+	cfg := internal.ServerConfig{
 		Host:         "127.0.0.1",
 		Port:         9090,
 		ReadTimeout:  5 * time.Second,
@@ -20,7 +20,7 @@ func TestNew(t *testing.T) {
 	}
 
 	handler := http.NewServeMux()
-	srv := New(&cfg, handler)
+	srv := New(cfg, handler)
 	if srv.Handler != handler {
 		t.Fatal("server did not use supplied handler")
 	}

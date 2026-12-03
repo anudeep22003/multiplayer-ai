@@ -15,7 +15,7 @@ import (
 const shutdownTimeout = 15 * time.Second
 
 // New configures the HTTP listener and timeouts for handler.
-func New(cfg *internal.Config, handler http.Handler) *http.Server {
+func New(cfg internal.ServerConfig, handler http.Handler) *http.Server {
 	return &http.Server{
 		// Addr optionally specifies the TCP address for the server to listen on,
 		// in the form "host:port". If empty, ":http" (port 80) is used.

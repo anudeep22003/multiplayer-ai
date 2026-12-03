@@ -17,12 +17,17 @@ import (
 	"github.com/joho/godotenv"
 )
 
+type config struct {
+	internal.DBConfig
+	internal.ServerConfig
+}
+
 func main() {
 	if err := godotenv.Load(".env.local"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		log.Fatalf("load .env.local: %v", err)
 	}
 
-	config, err := internal.Load()
+	cfg, err := internal.LoadConfig[config]()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -30,7 +35,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := postgres.NewPool(ctx, &config)
+	pool, err := postgres.NewPool(ctx, cfg.DBConfig)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -38,9 +43,9 @@ func main() {
 
 	broadcaster := ws.NewNoopBroadcaster()
 	handler := app.NewHandler(pool, broadcaster)
-	srv := server.New(&config, handler)
+	srv := server.New(cfg.ServerConfig, handler)
 
-	log.Printf("Starting %s (%s) on %s", config.AppName, config.Environment, srv.Addr)
+	log.Printf("Starting %s (%s) on %s", cfg.AppName, cfg.Environment, srv.Addr)
 	if err := server.Run(ctx, srv); err != nil {
 		log.Fatal(err)
 	}

@@ -17,9 +17,9 @@ Run all commands from `backend/` so `.env.local` and module paths resolve proper
 - Ask or justify before adding new third-party dependencies to `go.mod`.
 
 ### 2. Configuration & Secrets
-- All runtime settings belong in `internal.Config` using `env` / `envDefault` tags.
+- Shared runtime configuration blocks (`internal.DBConfig`, `internal.ServerConfig`, `internal.WSPushConfig`) live in `internal/config.go` using `env` / `envDefault` tags; each `cmd/` binary composes only the config blocks and fields it needs via `internal.LoadConfig[T]()`.
 - Exported environment variables take precedence over `.env.local` (`godotenv.Load` does not overwrite set env vars).
-- Whenever adding, renaming, or removing a `Config` field, update `.env.sample` in the same change.
+- Whenever adding, renaming, or removing a config field, update `.env.sample` in the same change.
 - Never commit, hardcode, or log secrets or connection strings (e.g., `DATABASE_URL`); avoid reading `.env.local` unless explicitly requested.
 
 ### 3. HTTP, Concurrency & Production Readiness
@@ -30,7 +30,7 @@ Run all commands from `backend/` so `.env.local` and module paths resolve proper
 - **Entrypoint Discipline**: Keep `cmd/server/main.go` (HTTP server), `cmd/api/main.go` (AWS Lambda), and `cmd/migrate/main.go` (goose CLI) focused strictly on configuration loading, resource lifecycle, and transport/command startup; keep shared route/dependency wiring in `internal/app`.
 
 ### 4. Database, Migrations & Queries
-- **Migrations**: Add sequential SQL files in `migrations/*.sql` with `-- +goose Up` / `-- +goose Down` markers; apply via `cmd/migrate` using `DIRECT_DATABASE_URL` (keep `DIRECT_DATABASE_URL` out of `internal.Config`).
+- **Migrations**: Add sequential SQL files in `migrations/*.sql` with `-- +goose Up` / `-- +goose Down` markers; apply via `cmd/migrate` using `DIRECT_DATABASE_URL` (keep `DIRECT_DATABASE_URL` out of `internal/config.go`).
 - **Queries (`sqlc`)**: Put static queries in `queries/<domain>.sql` and run `make sqlc` (`sqlc generate`); never edit `internal/db/*.go` manually, and always commit generated files.
 - **Consumer Interfaces**: Handlers depend on narrow domain interfaces satisfied by `*db.Queries` (wired in `internal/app`), rather than importing `pgx` directly.
 - **Transactions**: For multi-query atomicity, begin a `pgx.Tx` from `*pgxpool.Pool` in a small service/repository and run `queries.WithTx(tx)`.

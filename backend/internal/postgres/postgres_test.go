@@ -12,14 +12,14 @@ import (
 func TestNewPool_InvalidDSN(t *testing.T) {
 	t.Parallel()
 
-	cfg := internal.Config{
+	cfg := internal.DBConfig{
 		DatabaseURL:      "://not-a-valid-dsn",
 		DBMaxConns:       4,
 		DBMinConns:       1,
 		DBConnectTimeout: time.Second,
 	}
 
-	pool, err := NewPool(context.Background(), &cfg)
+	pool, err := NewPool(context.Background(), cfg)
 	if err == nil {
 		pool.Close()
 		t.Fatal("expected error for invalid DSN, got nil")
@@ -32,7 +32,7 @@ func TestNewPool_Integration(t *testing.T) {
 		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL integration test")
 	}
 
-	cfg := internal.Config{
+	cfg := internal.DBConfig{
 		DatabaseURL:       dsn,
 		DBMaxConns:        4,
 		DBMinConns:        0,
@@ -41,7 +41,7 @@ func TestNewPool_Integration(t *testing.T) {
 		DBConnectTimeout:  5 * time.Second,
 	}
 
-	pool, err := NewPool(context.Background(), &cfg)
+	pool, err := NewPool(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("NewPool() unexpected error: %v", err)
 	}

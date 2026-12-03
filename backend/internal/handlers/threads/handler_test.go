@@ -152,8 +152,8 @@ func TestCreateThreadIntegration(t *testing.T) {
 		t.Skip("TEST_DATABASE_URL not set")
 	}
 
-	cfg := internal.Config{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
-	pool, err := postgres.NewPool(t.Context(), &cfg)
+	cfg := internal.DBConfig{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
+	pool, err := postgres.NewPool(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,8 +272,8 @@ func TestListThreadsIntegration(t *testing.T) {
 		t.Skip("TEST_DATABASE_URL not set")
 	}
 
-	cfg := internal.Config{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
-	pool, err := postgres.NewPool(t.Context(), &cfg)
+	cfg := internal.DBConfig{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
+	pool, err := postgres.NewPool(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -416,8 +416,8 @@ func TestJoinThreadIntegration(t *testing.T) {
 		t.Skip("TEST_DATABASE_URL not set")
 	}
 
-	cfg := internal.Config{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
-	pool, err := postgres.NewPool(t.Context(), &cfg)
+	cfg := internal.DBConfig{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
+	pool, err := postgres.NewPool(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -560,8 +560,8 @@ func TestListMessagesIntegration(t *testing.T) {
 		t.Skip("TEST_DATABASE_URL not set")
 	}
 
-	cfg := internal.Config{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
-	pool, err := postgres.NewPool(t.Context(), &cfg)
+	cfg := internal.DBConfig{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
+	pool, err := postgres.NewPool(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -744,8 +744,8 @@ func TestCreateMessageIntegration(t *testing.T) {
 		t.Skip("TEST_DATABASE_URL not set")
 	}
 
-	cfg := internal.Config{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
-	pool, err := postgres.NewPool(t.Context(), &cfg)
+	cfg := internal.DBConfig{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
+	pool, err := postgres.NewPool(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
