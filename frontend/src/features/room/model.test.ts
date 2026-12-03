@@ -18,8 +18,12 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
   return {
     id: "m-1",
     threadId: "t-1",
+    role: "user",
     senderId: "user-1",
     senderUsername: "alice",
+    model: null,
+    status: "complete",
+    seq: 0,
     content: "Hi",
     createdAt: "2026-12-01T10:00:00Z",
     ...overrides,

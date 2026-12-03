@@ -25,6 +25,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
     title: "Shared Architecture",
     inviteToken: "validToken1234567890",
     createdBy: "user-2",
+    aiStatus: "idle",
     createdAt: "2026-12-01T10:00:00Z",
     updatedAt: "2026-12-01T10:00:00Z",
     ...overrides,

@@ -11,6 +11,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
     title: "Joined Thread",
     inviteToken: "tok-12345678",
     createdBy: "user-2",
+    aiStatus: "idle",
     createdAt: "2026-12-01T10:00:00Z",
     updatedAt: "2026-12-01T10:00:00Z",
     ...overrides,

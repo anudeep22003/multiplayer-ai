@@ -60,6 +60,31 @@ export const ServerThreadEventSchema = z.discriminatedUnion("type", [
     threadId: z.string().min(1),
     message: MessageSchema,
   }),
+  z.object({
+    type: z.literal("ai_stream_started"),
+    threadId: z.string().min(1),
+    messageId: z.string().min(1),
+    model: z.string().min(1),
+    createdAt: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("ai_stream_chunk"),
+    threadId: z.string().min(1),
+    messageId: z.string().min(1),
+    delta: z.string(),
+    seq: z.number().int().positive(),
+  }),
+  z.object({
+    type: z.literal("ai_stream_completed"),
+    threadId: z.string().min(1),
+    message: MessageSchema,
+  }),
+  z.object({
+    type: z.literal("ai_stream_failed"),
+    threadId: z.string().min(1),
+    messageId: z.string().min(1),
+    error: z.string().min(1),
+  }),
 ]);
 
 /** Appends `threadId` and `userId` safely while preserving path segments like SST's `/$default`. */

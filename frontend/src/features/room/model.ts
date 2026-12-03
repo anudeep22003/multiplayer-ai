@@ -40,8 +40,8 @@ export function selectMessageViewModels(
 ): ReadonlyArray<MessageViewModel> {
   return messages.map((message) => ({
     id: message.id,
-    senderId: message.senderId,
-    senderUsername: message.senderUsername,
+    senderId: message.senderId ?? "ai",
+    senderUsername: message.senderUsername ?? "AI",
     isOwnMessage: message.senderId === currentUserId,
     content: message.content,
     createdAt: message.createdAt,

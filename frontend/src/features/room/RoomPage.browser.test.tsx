@@ -33,6 +33,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
     title: "Sprint Planning",
     inviteToken: "tok-12345678",
     createdBy: TEST_SESSION.userId,
+    aiStatus: "idle",
     createdAt: "2026-12-01T09:00:00Z",
     updatedAt: "2026-12-01T09:00:00Z",
     ...overrides,
@@ -43,8 +44,12 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
   return {
     id: "m-1",
     threadId: "t-1",
+    role: "user",
     senderId: TEST_SESSION.userId,
     senderUsername: "alice",
+    model: null,
+    status: "complete",
+    seq: 0,
     content: "Hello team",
     createdAt: "2026-12-01T10:00:00Z",
     ...overrides,
@@ -94,7 +99,8 @@ function createFakeSocketGateway(autoConnect = true) {
 function renderRoomApp(options: {
   initialRoute?: string;
   lobbyGateway?: LobbyGateway;
-  roomGateway: RoomGateway;
+  roomGateway: Partial<RoomGateway> &
+    Pick<RoomGateway, "listMessages" | "createMessage">;
   socketGateway?: ThreadSocketGateway;
 }) {
   const runtime = createAppRuntime(() => TEST_SESSION.userId, {
@@ -111,6 +117,10 @@ function renderRoomApp(options: {
 
   const socketGateway =
     options.socketGateway ?? createFakeSocketGateway(true).gateway;
+  const roomGateway: RoomGateway = {
+    triggerAI: vi.fn(),
+    ...options.roomGateway,
+  };
 
   return render(
     <ThemeProvider>
@@ -133,7 +143,7 @@ function renderRoomApp(options: {
                   element={
                     <RoomPage
                       currentUserId={TEST_SESSION.userId}
-                      roomGateway={options.roomGateway}
+                      roomGateway={roomGateway}
                       socketGateway={socketGateway}
                     />
                   }

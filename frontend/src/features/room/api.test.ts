@@ -1,25 +1,57 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
-import { mergeMessageInList, parseMessage, parseMessageList } from "./api";
+import {
+  applyStreamChunk,
+  markStreamFailed,
+  mergeMessageInList,
+  parseMessage,
+  parseMessageList,
+  upsertStreamingMessage,
+} from "./api";
 import type { Message } from "./contracts";
 
 function makeMessage(overrides: Partial<Message> = {}): Message {
   return {
     id: "msg-1",
     threadId: "thread-1",
+    role: "user",
     senderId: "user-1",
     senderUsername: "alice",
+    model: null,
+    status: "complete",
+    seq: 0,
     content: "Hello world",
     createdAt: "2026-12-01T10:00:00Z",
     ...overrides,
   };
 }
 
-describe("room api", () => {
-  it("parseMessage accepts a valid backend message payload", () => {
-    const raw = makeMessage();
+function makeAssistantMessage(overrides: Partial<Message> = {}): Message {
+  return makeMessage({
+    id: "ai-1",
+    role: "assistant",
+    senderId: null,
+    senderUsername: null,
+    model: "mock-v1",
+    status: "streaming",
+    seq: 0,
+    content: "",
+    createdAt: "2026-12-01T10:01:00Z",
+    ...overrides,
+  });
+}
 
-    expect(parseMessage(raw)).toEqual(raw);
+describe("room api", () => {
+  it("parseMessage accepts user and assistant payloads", () => {
+    const userMsg = makeMessage();
+    const aiMsg = makeAssistantMessage({
+      status: "complete",
+      seq: 3,
+      content: "Done",
+    });
+
+    expect(parseMessage(userMsg)).toEqual(userMsg);
+    expect(parseMessage(aiMsg)).toEqual(aiMsg);
   });
 
   it("parseMessage throws ApiError(invalid_response) for invalid payloads", () => {
@@ -31,7 +63,11 @@ describe("room api", () => {
 
     const messages = [
       makeMessage({ id: "m-1" }),
-      makeMessage({ id: "m-2", content: "Second" }),
+      makeAssistantMessage({
+        id: "m-2",
+        content: "Second",
+        status: "complete",
+      }),
     ];
     expect(parseMessageList({ messages })).toEqual(messages);
   });
@@ -70,5 +106,80 @@ describe("room api", () => {
     });
     expect(deduplicated).toHaveLength(2);
     expect(deduplicated[0].content).toBe("Updated echo");
+  });
+
+  it("upsertStreamingMessage preserves streamed chunks and never regresses terminal status", () => {
+    const initial = makeAssistantMessage({ seq: 0, content: "" });
+    const withStart = upsertStreamingMessage(undefined, initial);
+    expect(withStart).toEqual([initial]);
+
+    const afterChunk = applyStreamChunk(withStart, {
+      threadId: "thread-1",
+      messageId: "ai-1",
+      delta: "Hello ",
+      seq: 1,
+    });
+    // Late duplicate start from REST/WS must not wipe content or seq.
+    const afterLateStart = upsertStreamingMessage(afterChunk, initial);
+    expect(afterLateStart[0].content).toBe("Hello ");
+    expect(afterLateStart[0].seq).toBe(1);
+
+    // Completed message must not regress back to streaming.
+    const completed = mergeMessageInList(afterLateStart, {
+      ...initial,
+      status: "complete",
+      seq: 2,
+      content: "Hello world",
+    });
+    const afterStaleStart = upsertStreamingMessage(completed, initial);
+    expect(afterStaleStart[0].status).toBe("complete");
+    expect(afterStaleStart[0].content).toBe("Hello world");
+  });
+
+  it("applyStreamChunk enforces monotonic seq and creates placeholder if chunk arrives early", () => {
+    const early = applyStreamChunk(undefined, {
+      threadId: "thread-1",
+      messageId: "ai-early",
+      delta: "First",
+      seq: 1,
+    });
+    expect(early).toHaveLength(1);
+    expect(early[0]).toMatchObject({
+      id: "ai-early",
+      role: "assistant",
+      status: "streaming",
+      seq: 1,
+      content: "First",
+    });
+
+    // Duplicate/older seq is ignored.
+    const dup = applyStreamChunk(early, {
+      threadId: "thread-1",
+      messageId: "ai-early",
+      delta: "First",
+      seq: 1,
+    });
+    expect(dup[0].content).toBe("First");
+
+    const next = applyStreamChunk(dup, {
+      threadId: "thread-1",
+      messageId: "ai-early",
+      delta: " second",
+      seq: 2,
+    });
+    expect(next[0].content).toBe("First second");
+    expect(next[0].seq).toBe(2);
+  });
+
+  it("markStreamFailed flips streaming row to failed without regressing complete rows", () => {
+    const streaming = [
+      makeAssistantMessage({ id: "ai-1", status: "streaming" }),
+    ];
+    expect(markStreamFailed(streaming, "ai-1")[0].status).toBe("failed");
+
+    const complete = [
+      makeAssistantMessage({ id: "ai-2", status: "complete", content: "Done" }),
+    ];
+    expect(markStreamFailed(complete, "ai-2")[0].status).toBe("complete");
   });
 });

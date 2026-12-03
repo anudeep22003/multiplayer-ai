@@ -21,13 +21,14 @@ export interface AppRuntime {
 }
 
 function shouldRetryQuery(failureCount: number, error: unknown): boolean {
-  // Don't retry deterministic 4xx client errors (400/401/403/404); retry transient failures.
+  // Don't retry deterministic 4xx client errors (400/401/403/404/409); retry transient failures.
   if (
     error instanceof ApiError &&
     (error.code === "invalid_input" ||
       error.code === "unauthorized" ||
       error.code === "forbidden" ||
-      error.code === "not_found")
+      error.code === "not_found" ||
+      error.code === "conflict")
   ) {
     return false;
   }

@@ -50,8 +50,12 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
   return {
     id: "m-1",
     threadId: "t-1",
+    role: "user",
     senderId: "u-2",
     senderUsername: "bob",
+    model: null,
+    status: "complete",
+    seq: 0,
     content: "live hello",
     createdAt: "2026-12-01T12:00:00Z",
     ...overrides,
@@ -97,6 +101,56 @@ describe("room socket", () => {
       parseServerThreadEvent(JSON.stringify({ type: "unknown" })),
     ).toBeNull();
     expect(parseServerThreadEvent(123)).toBeNull();
+  });
+
+  it("parseServerThreadEvent accepts all AI stream frame variants and rejects invalid ones", () => {
+    const started = {
+      type: "ai_stream_started" as const,
+      threadId: "t-1",
+      messageId: "ai-1",
+      model: "mock-v1",
+      createdAt: "2026-12-01T12:00:00Z",
+    };
+    const chunk = {
+      type: "ai_stream_chunk" as const,
+      threadId: "t-1",
+      messageId: "ai-1",
+      delta: "Hello ",
+      seq: 1,
+    };
+    const completed = {
+      type: "ai_stream_completed" as const,
+      threadId: "t-1",
+      message: makeMessage({
+        id: "ai-1",
+        role: "assistant",
+        senderId: null,
+        senderUsername: null,
+        model: "mock-v1",
+        status: "complete",
+        seq: 1,
+        content: "Hello ",
+      }),
+    };
+    const failed = {
+      type: "ai_stream_failed" as const,
+      threadId: "t-1",
+      messageId: "ai-1",
+      error: "AI response generation failed",
+    };
+
+    expect(parseServerThreadEvent(JSON.stringify(started))).toEqual(started);
+    expect(parseServerThreadEvent(JSON.stringify(chunk))).toEqual(chunk);
+    expect(parseServerThreadEvent(JSON.stringify(completed))).toEqual(
+      completed,
+    );
+    expect(parseServerThreadEvent(JSON.stringify(failed))).toEqual(failed);
+
+    expect(
+      parseServerThreadEvent(
+        JSON.stringify({ ...chunk, seq: 0 }), // seq must be positive
+      ),
+    ).toBeNull();
   });
 
   it("reports disabled and returns a no-op subscription when baseUrl is unset", () => {

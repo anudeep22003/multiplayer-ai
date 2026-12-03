@@ -8,12 +8,18 @@
 import type { AsyncRequestStatus, ThreadId, UserId } from "@/domain/thread";
 
 export type MessageId = string;
+export type MessageRole = "user" | "assistant";
+export type MessageStatus = "streaming" | "complete" | "failed";
 
 export interface Message {
   readonly id: MessageId;
   readonly threadId: ThreadId;
-  readonly senderId: UserId;
-  readonly senderUsername: string;
+  readonly role: MessageRole;
+  readonly senderId: UserId | null;
+  readonly senderUsername: string | null;
+  readonly model: string | null;
+  readonly status: MessageStatus;
+  readonly seq: number;
   readonly content: string;
   readonly createdAt: string; // ISO-8601
 }
@@ -25,16 +31,45 @@ export type SocketConnectionStatus =
   | "connected"
   | "reconnecting";
 
-/** Discriminated union of server-to-client WebSocket frames (Steps 4–5 add AI stream variants). */
-export type ServerThreadEvent = {
-  readonly type: "user_message_created";
-  readonly threadId: ThreadId;
-  readonly message: Message;
-};
+/** Discriminated union of server-to-client WebSocket frames. */
+export type ServerThreadEvent =
+  | {
+      readonly type: "user_message_created";
+      readonly threadId: ThreadId;
+      readonly message: Message;
+    }
+  | {
+      readonly type: "ai_stream_started";
+      readonly threadId: ThreadId;
+      readonly messageId: MessageId;
+      readonly model: string;
+      readonly createdAt: string;
+    }
+  | {
+      readonly type: "ai_stream_chunk";
+      readonly threadId: ThreadId;
+      readonly messageId: MessageId;
+      readonly delta: string;
+      readonly seq: number;
+    }
+  | {
+      readonly type: "ai_stream_completed";
+      readonly threadId: ThreadId;
+      readonly message: Message;
+    }
+  | {
+      readonly type: "ai_stream_failed";
+      readonly threadId: ThreadId;
+      readonly messageId: MessageId;
+      readonly error: string;
+    };
 
 /**
  * Domain events emitted by Room and its WebSocket subscription:
  * - `message.confirmed`: consumed by Room (idempotent dedup merge) and Lobby (bump thread order).
+ * - `ai.stream.started`: inserts/dedups a streaming assistant placeholder from REST 202 or WS.
+ * - `ai.stream.chunk`: appends delta when `seq > message.seq`.
+ * - `ai.stream.failed`: marks an active streaming assistant message as failed.
  * - `socket.reconnected`: consumed by Room to invalidate/resync messages missed while offline.
  */
 export type RoomEvent =
@@ -43,6 +78,25 @@ export type RoomEvent =
       readonly threadId: ThreadId;
       readonly message: Message;
       readonly source: "rest" | "ws";
+    }
+  | {
+      readonly type: "ai.stream.started";
+      readonly threadId: ThreadId;
+      readonly message: Message;
+      readonly source: "rest" | "ws";
+    }
+  | {
+      readonly type: "ai.stream.chunk";
+      readonly threadId: ThreadId;
+      readonly messageId: MessageId;
+      readonly delta: string;
+      readonly seq: number;
+    }
+  | {
+      readonly type: "ai.stream.failed";
+      readonly threadId: ThreadId;
+      readonly messageId: MessageId;
+      readonly error: string;
     }
   | {
       readonly type: "socket.reconnected";
@@ -55,6 +109,7 @@ export interface RoomGateway {
     abortSignal?: AbortSignal,
   ): Promise<ReadonlyArray<Message>>;
   createMessage(threadId: ThreadId, content: string): Promise<Message>;
+  triggerAI(threadId: ThreadId): Promise<Message>;
 }
 
 export interface ThreadSocketSubscription {

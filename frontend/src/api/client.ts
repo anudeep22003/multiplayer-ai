@@ -18,6 +18,7 @@ export type ApiErrorCode =
   | "unauthorized"
   | "forbidden"
   | "not_found"
+  | "conflict"
   | "invalid_input"
   | "network"
   | "invalid_response"
@@ -67,6 +68,8 @@ function statusToErrorCode(status: number): ApiErrorCode {
       return "forbidden";
     case 404:
       return "not_found";
+    case 409:
+      return "conflict";
     default:
       return "server";
   }

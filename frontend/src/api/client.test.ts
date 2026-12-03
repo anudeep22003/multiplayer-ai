@@ -31,12 +31,13 @@ describe("api client error normalization", () => {
     expect(normalized.status).toBeNull();
   });
 
-  it("maps HTTP 400, 401, 403, 404, and 5xx responses to typed codes", () => {
+  it("maps HTTP 400, 401, 403, 404, 409, and 5xx responses to typed codes", () => {
     const cases = [
       { status: 400, expectedCode: "invalid_input" },
       { status: 401, expectedCode: "unauthorized" },
       { status: 403, expectedCode: "forbidden" },
       { status: 404, expectedCode: "not_found" },
+      { status: 409, expectedCode: "conflict" },
       { status: 500, expectedCode: "server" },
       { status: 503, expectedCode: "server" },
     ] as const;

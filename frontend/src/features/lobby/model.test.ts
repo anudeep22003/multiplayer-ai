@@ -19,6 +19,7 @@ function makeThread(id: string, title: string): Thread {
     title,
     inviteToken: `tok-${id}`,
     createdBy: "user-1",
+    aiStatus: "idle",
     createdAt: "2026-11-28T10:00:00Z",
     updatedAt: "2026-11-28T10:00:00Z",
   };

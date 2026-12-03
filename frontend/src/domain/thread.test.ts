@@ -8,6 +8,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
     title: "Sprint Planning",
     inviteToken: "tok-abc12345",
     createdBy: "user-1",
+    aiStatus: "idle",
     createdAt: "2026-11-28T10:00:00Z",
     updatedAt: "2026-11-28T10:00:00Z",
     ...overrides,
