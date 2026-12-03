@@ -477,4 +477,201 @@ describe("Thread Room (browser)", () => {
     expect(fakeSocket.connections).toHaveLength(2);
     expect(fakeSocket.connections[1]?.params.threadId).toBe("t-2");
   });
+
+  it("disables Ask AI on an empty thread and enables it once a message exists", async () => {
+    const fakeSocket = createFakeSocketGateway(true);
+
+    const screen = await renderRoomApp({
+      roomGateway: {
+        listMessages: vi.fn().mockResolvedValue([]),
+        createMessage: vi.fn().mockResolvedValue(makeMessage({ id: "m-1" })),
+      },
+      socketGateway: fakeSocket.gateway,
+    });
+
+    const askButton = screen.getByRole("button", { name: "Ask AI" });
+    await expect.element(askButton).toBeDisabled();
+
+    await screen.getByLabelText("Message").fill("Hello AI");
+    await screen.getByRole("button", { name: "Send" }).click();
+
+    await expect.element(askButton).toBeEnabled();
+  });
+
+  it("triggers Ask AI, keeps Send usable mid-stream, streams chunks live, and reconciles on completion", async () => {
+    const olderThread = makeThread({
+      id: "t-1",
+      title: "AI Active Thread",
+      updatedAt: "2026-12-01T08:00:00Z",
+    });
+    const newerThread = makeThread({
+      id: "t-2",
+      title: "Newer Thread",
+      updatedAt: "2026-12-01T10:00:00Z",
+    });
+
+    const pendingAI = makeMessage({
+      id: "ai-1",
+      threadId: "t-1",
+      role: "assistant",
+      senderId: null,
+      senderUsername: null,
+      model: "mock-v1",
+      status: "streaming",
+      seq: 0,
+      content: "",
+      createdAt: "2026-12-01T11:00:00Z",
+    });
+
+    const triggerAI = vi
+      .fn<RoomGateway["triggerAI"]>()
+      .mockResolvedValue(pendingAI);
+    const createMessage = vi
+      .fn<RoomGateway["createMessage"]>()
+      .mockResolvedValue(
+        makeMessage({
+          id: "m-mid",
+          content: "Chatting while AI streams",
+          createdAt: "2026-12-01T11:00:01Z",
+        }),
+      );
+    const fakeSocket = createFakeSocketGateway(true);
+
+    const screen = await renderRoomApp({
+      initialRoute: "/t/t-1",
+      lobbyGateway: {
+        listThreads: vi.fn().mockResolvedValue([newerThread, olderThread]),
+        createThread: vi.fn(),
+      },
+      roomGateway: {
+        listMessages: vi
+          .fn()
+          .mockResolvedValue([makeMessage({ id: "m-1", content: "Prompt?" })]),
+        createMessage,
+        triggerAI,
+      },
+      socketGateway: fakeSocket.gateway,
+    });
+
+    await screen.getByRole("button", { name: "Ask AI" }).click();
+    expect(triggerAI).toHaveBeenCalledWith("t-1");
+
+    // Disabled Ask AI placeholder ("Thinking…") while Send remains enabled for human chat.
+    await expect.element(screen.getByText("Thinking…")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "AI is responding…" }))
+      .toBeDisabled();
+
+    await screen.getByLabelText("Message").fill("Chatting while AI streams");
+    await screen.getByRole("button", { name: "Send" }).click();
+    await expect
+      .element(screen.getByText("Chatting while AI streams"))
+      .toBeVisible();
+
+    // Streamed WebSocket chunks render incrementally.
+    fakeSocket.emitEvent({
+      type: "ai_stream_chunk",
+      threadId: "t-1",
+      messageId: "ai-1",
+      delta: "Live answer ",
+      seq: 1,
+    });
+    await expect.element(screen.getByText("Live answer")).toBeVisible();
+
+    fakeSocket.emitEvent({
+      type: "ai_stream_chunk",
+      threadId: "t-1",
+      messageId: "ai-1",
+      delta: "complete.",
+      seq: 2,
+    });
+    await expect
+      .element(screen.getByText("Live answer complete."))
+      .toBeVisible();
+
+    // Completion finalizes the row, re-enables Ask AI, and bumps Lobby sidebar order.
+    fakeSocket.emitEvent({
+      type: "ai_stream_completed",
+      threadId: "t-1",
+      message: {
+        ...pendingAI,
+        status: "complete",
+        seq: 2,
+        content: "Live answer complete.",
+        createdAt: "2026-12-01T12:00:00Z",
+      },
+    });
+
+    await expect
+      .element(screen.getByRole("button", { name: "Ask AI" }))
+      .toBeEnabled();
+
+    const sidebarItems = screen
+      .getByRole("navigation", { name: "Your threads" })
+      .getByRole("button")
+      .elements();
+    expect(sidebarItems[0]?.textContent).toContain("AI Active Thread");
+  });
+
+  it("renders live AI stream on viewer tab, handles ai_stream_failed, and displays 409 conflicts", async () => {
+    const fakeSocket = createFakeSocketGateway(true);
+    const triggerAI = vi
+      .fn<RoomGateway["triggerAI"]>()
+      .mockRejectedValue(new ApiError("conflict", "busy", 409));
+
+    const screen = await renderRoomApp({
+      roomGateway: {
+        listMessages: vi
+          .fn()
+          .mockResolvedValue([makeMessage({ id: "m-1", content: "Hi" })]),
+        createMessage: vi.fn(),
+        triggerAI,
+      },
+      socketGateway: fakeSocket.gateway,
+    });
+
+    await expect.element(screen.getByText("Live")).toBeVisible();
+
+    // Viewer receives ai_stream_started -> chunk -> failed from another user's trigger.
+    fakeSocket.emitEvent({
+      type: "ai_stream_started",
+      threadId: "t-1",
+      messageId: "ai-viewer-1",
+      model: "mock-v1",
+      createdAt: "2026-12-01T10:05:00Z",
+    });
+
+    await expect
+      .element(screen.getByRole("button", { name: "AI is responding…" }))
+      .toBeDisabled();
+
+    fakeSocket.emitEvent({
+      type: "ai_stream_chunk",
+      threadId: "t-1",
+      messageId: "ai-viewer-1",
+      delta: "Partial output",
+      seq: 1,
+    });
+    await expect.element(screen.getByText("Partial output")).toBeVisible();
+
+    fakeSocket.emitEvent({
+      type: "ai_stream_failed",
+      threadId: "t-1",
+      messageId: "ai-viewer-1",
+      error: "AI response generation failed",
+    });
+
+    await expect
+      .element(screen.getByText("AI response failed. Try Ask AI again."))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Ask AI" }))
+      .toBeEnabled();
+
+    // Simulate 409 Conflict if another user grabbed the lock milliseconds earlier.
+    await screen.getByRole("button", { name: "Ask AI" }).click();
+    await expect
+      .element(screen.getByText("AI is already responding in this thread."))
+      .toBeVisible();
+  });
 });

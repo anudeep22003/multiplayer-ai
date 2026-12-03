@@ -9,6 +9,7 @@
 import { useOutletContext, useParams } from "react-router";
 import type { WorkspaceOutletContext } from "@/app/AppShell";
 import type { ThreadId, UserId } from "@/domain/thread";
+import { AskAIBar } from "./AskAIBar";
 import { ConnectionStatus } from "./ConnectionStatus";
 import type { RoomGateway, ThreadSocketGateway } from "./contracts";
 import { MessageComposer } from "./MessageComposer";
@@ -61,6 +62,15 @@ function RoomView({
         onRetry={room.retryLoadMessages}
         onOpenJoin={onOpenJoin}
       />
+
+      {room.feedState.status === "ready" && (
+        <AskAIBar
+          triggerAIState={room.triggerAIState}
+          canTriggerAI={room.canTriggerAI}
+          isAIGenerating={room.isAIGenerating}
+          onTriggerAI={room.triggerAI}
+        />
+      )}
 
       <MessageComposer
         sendState={room.sendState}
