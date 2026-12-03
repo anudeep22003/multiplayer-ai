@@ -45,7 +45,6 @@ export default $config({
       environment: {
         DATABASE_URL: databaseUrl.value,
         CONNECTIONS_TABLE: connectionsTable.name,
-        ENVIRONMENT: $app.stage,
         DB_MIN_CONNS: "0",
         DB_MAX_CONNS: "4",
       },
@@ -66,6 +65,47 @@ export default $config({
     wsApi.route("$disconnect", wsHandler.arn)
     wsApi.route("$default", wsHandler.arn)
 
+    const aiJobsDlq = new sst.aws.Queue("AiJobsDlq", {
+      fifo: true,
+    });
+
+    const aiJobsQueue = new sst.aws.Queue("AiJobs", {
+      fifo: true,
+      visibilityTimeout: "3 minutes",
+      dlq: {
+        queue: aiJobsDlq.arn,
+        retry: 2,
+      },
+    });
+
+    aiJobsQueue.subscribe(
+      {
+        runtime: "go",
+        architecture: "arm64",
+        handler: "./backend/cmd/worker/main.go",
+        timeout: "2 minutes",
+        environment: {
+          DATABASE_URL: databaseUrl.value,
+          CONNECTIONS_TABLE: connectionsTable.name,
+          WS_MANAGEMENT_ENDPOINT: wsApi.managementEndpoint,
+          DB_MIN_CONNS: "0",
+          DB_MAX_CONNS: "4",
+        },
+        permissions: [
+          {
+            actions: ["execute-api:ManageConnections"],
+            resources: [wsManageConnectionsArn],
+          },
+          {
+            actions: ["dynamodb:Query", "dynamodb:DeleteItem"],
+            resources: [connectionsTable.arn],
+          },
+        ],
+      },
+      {
+        batch: { size: 1 },
+      },
+    );
 
     const apiHandler = new sst.aws.Function("ApiHandler", {
       runtime: "go",
@@ -76,8 +116,7 @@ export default $config({
         DATABASE_URL: databaseUrl.value,
         CONNECTIONS_TABLE: connectionsTable.name,
         WS_MANAGEMENT_ENDPOINT: wsApi.managementEndpoint,
-        ENVIRONMENT: $app.stage,
-        APP_ENV: $app.stage,
+        AI_QUEUE_URL: aiJobsQueue.url,
         DB_MIN_CONNS: "0",
         DB_MAX_CONNS: "4",
       },
@@ -89,6 +128,10 @@ export default $config({
         {
           actions: ["dynamodb:Query", "dynamodb:DeleteItem"],
           resources: [connectionsTable.arn],
+        },
+        {
+          actions: ["sqs:SendMessage"],
+          resources: [aiJobsQueue.arn],
         },
       ],
     });
@@ -121,7 +164,12 @@ export default $config({
       },
     })
 
-    return { apiUrl: httpApi.url, siteUrl: staticSite.url, wsUrl: wsApi.url };
+    return {
+      apiUrl: httpApi.url,
+      siteUrl: staticSite.url,
+      wsUrl: wsApi.url,
+      aiQueueUrl: aiJobsQueue.url,
+    };
   },
 });
 
