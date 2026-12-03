@@ -3,6 +3,7 @@ package app
 import (
 	"net/http"
 
+	"github.com/anudeep22003/multiplayer-ai/internal/ai"
 	"github.com/anudeep22003/multiplayer-ai/internal/db"
 	"github.com/anudeep22003/multiplayer-ai/internal/handlers"
 	"github.com/anudeep22003/multiplayer-ai/internal/handlers/auth"
@@ -13,15 +14,23 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// HandlerDeps holds the runtime dependencies injected into the HTTP router
+// by cmd/api (real AWS adapters) or cmd/server (local noop adapters).
+type HandlerDeps struct {
+	Pool        *pgxpool.Pool
+	Broadcaster ws.Broadcaster
+	AIEnqueuer  ai.Enqueuer
+}
+
 // NewHandler wires all HTTP route groups onto a single root handler.
-func NewHandler(pool *pgxpool.Pool, broadcaster ws.Broadcaster) http.Handler {
-	queries := db.New(pool)
-	threadStore := threads.NewPostgresStore(pool, queries)
-	threadSvc := threads.NewService(threadStore, broadcaster)
+func NewHandler(deps HandlerDeps) http.Handler {
+	queries := db.New(deps.Pool)
+	threadStore := threads.NewPostgresStore(deps.Pool, queries)
+	threadSvc := threads.NewService(threadStore, deps.Broadcaster, deps.AIEnqueuer)
 
 	return handlers.Assemble(
 		handlers.RouteGroup{
-			Prefix: "", Handler: health.NewMux(pool),
+			Prefix: "", Handler: health.NewMux(deps.Pool),
 		},
 		handlers.RouteGroup{
 			Prefix: "/auth", Handler: handlers.DevUserMiddleware(auth.NewMux(queries)),

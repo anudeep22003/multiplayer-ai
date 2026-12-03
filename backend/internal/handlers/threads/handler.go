@@ -22,6 +22,7 @@ type Service interface {
 	JoinThread(ctx context.Context, userID, inviteToken string) (db.Thread, error)
 	ListMessages(ctx context.Context, threadID, userID string) ([]threadssvc.Message, error)
 	CreateMessage(ctx context.Context, threadID, userID, content string) (threadssvc.Message, error)
+	TriggerAI(ctx context.Context, threadID, userID string) (threadssvc.Message, error)
 }
 
 type handler struct {
@@ -64,8 +65,42 @@ func NewMux(svc Service) *http.ServeMux {
 	mux.HandleFunc("POST /join", h.joinThread)
 	mux.HandleFunc("GET /{id}/messages", h.listMessages)
 	mux.HandleFunc("POST /{id}/messages", h.createMessage)
+	mux.HandleFunc("POST /{id}/ai", h.triggerAI)
 
 	return mux
+}
+
+func (h *handler) triggerAI(w http.ResponseWriter, r *http.Request) {
+	userID, ok := handlers.UserIDFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	threadID := r.PathValue("id")
+	if !isValidUUID(threadID) {
+		http.Error(w, "invalid thread id", http.StatusBadRequest)
+		return
+	}
+
+	msg, err := h.svc.TriggerAI(r.Context(), threadID, userID)
+	if err != nil {
+		switch {
+		case errors.Is(err, threadssvc.ErrForbidden):
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case errors.Is(err, threadssvc.ErrAIBusy):
+			http.Error(w, "ai generation already in progress", http.StatusConflict)
+		default:
+			http.Error(w, "failed to trigger ai", http.StatusInternalServerError)
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusAccepted, struct {
+		Message threadssvc.Message `json:"message"`
+	}{
+		Message: msg,
+	})
 }
 
 func (h *handler) createMessage(w http.ResponseWriter, r *http.Request) {

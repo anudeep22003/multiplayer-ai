@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/anudeep22003/multiplayer-ai/internal"
+	"github.com/anudeep22003/multiplayer-ai/internal/ai"
 	"github.com/anudeep22003/multiplayer-ai/internal/app"
 	"github.com/anudeep22003/multiplayer-ai/internal/postgres"
 	"github.com/anudeep22003/multiplayer-ai/internal/server"
@@ -42,7 +43,12 @@ func main() {
 	defer pool.Close()
 
 	broadcaster := ws.NewNoopBroadcaster()
-	handler := app.NewHandler(pool, broadcaster)
+	aiEnqueuer := ai.NewNoopEnqueuer()
+	handler := app.NewHandler(app.HandlerDeps{
+		Pool:        pool,
+		Broadcaster: broadcaster,
+		AIEnqueuer:  aiEnqueuer,
+	})
 	srv := server.New(cfg.ServerConfig, handler)
 
 	log.Printf("Starting %s (%s) on %s", cfg.AppName, cfg.Environment, srv.Addr)

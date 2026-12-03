@@ -187,3 +187,88 @@ func (s *PostgresStore) CreateMessageAndTouchThread(ctx context.Context, threadI
 		row.ID, row.ThreadID, row.Role, row.SenderID, row.SenderUsername, row.Model, row.Status, row.Seq, row.Content, row.CreatedAt,
 	), nil
 }
+
+// AcquireAILockAndCreateMessage atomically acquires (or reclaims if stale) the
+// thread AI lock, marks any reclaimed stale message 'failed', inserts a new
+// 'streaming' assistant row, and binds threads.ai_lock_message_id to that row.
+func (s *PostgresStore) AcquireAILockAndCreateMessage(ctx context.Context, threadID, model string, staleAfter time.Duration) (Message, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Message{}, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	qtx := s.queries.WithTx(tx)
+
+	prevLockMsgID, err := qtx.AcquireThreadAILock(ctx, db.AcquireThreadAILockParams{
+		ID:                threadID,
+		StaleAfterSeconds: staleAfter.Seconds(),
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Message{}, ErrAIBusy
+		}
+		return Message{}, fmt.Errorf("acquire thread ai lock: %w", err)
+	}
+
+	if prevLockMsgID != nil {
+		if _, err := qtx.MarkMessageFailedIfStreaming(ctx, *prevLockMsgID); err != nil {
+			return Message{}, fmt.Errorf("fail stale streaming message: %w", err)
+		}
+	}
+
+	var modelPtr *string
+	if model != "" {
+		modelPtr = &model
+	}
+	row, err := qtx.CreatePendingAssistantMessage(ctx, db.CreatePendingAssistantMessageParams{
+		ThreadID: threadID,
+		Model:    modelPtr,
+	})
+	if err != nil {
+		return Message{}, fmt.Errorf("create pending assistant message: %w", err)
+	}
+
+	if err := qtx.SetThreadAILockMessage(ctx, db.SetThreadAILockMessageParams{
+		ID:              threadID,
+		AiLockMessageID: &row.ID,
+	}); err != nil {
+		return Message{}, fmt.Errorf("set thread ai lock message: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return Message{}, fmt.Errorf("commit tx: %w", err)
+	}
+
+	return messageFromFields(
+		row.ID, row.ThreadID, row.Role, row.SenderID, nil, row.Model, row.Status, row.Seq, row.Content, row.CreatedAt,
+	), nil
+}
+
+// ReleaseAILockOnFailure marks messageID 'failed' and resets the thread lock to 'idle'
+// only if messageID still owns threads.ai_lock_message_id.
+func (s *PostgresStore) ReleaseAILockOnFailure(ctx context.Context, threadID, messageID string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	qtx := s.queries.WithTx(tx)
+
+	if _, err := qtx.MarkMessageFailedIfStreaming(ctx, messageID); err != nil {
+		return fmt.Errorf("mark message failed: %w", err)
+	}
+
+	if _, err := qtx.ReleaseThreadAILockNoTouch(ctx, db.ReleaseThreadAILockNoTouchParams{
+		ID:              threadID,
+		AiLockMessageID: &messageID,
+	}); err != nil {
+		return fmt.Errorf("release thread ai lock: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit tx: %w", err)
+	}
+	return nil
+}

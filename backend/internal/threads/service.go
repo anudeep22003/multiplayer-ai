@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/anudeep22003/multiplayer-ai/internal/ai"
 	"github.com/anudeep22003/multiplayer-ai/internal/db"
 	"github.com/anudeep22003/multiplayer-ai/internal/ws"
 )
@@ -16,6 +17,8 @@ var (
 	ErrForbidden = errors.New("forbidden")
 	// ErrInvalidInput indicates a caller-supplied argument failed domain validation.
 	ErrInvalidInput = errors.New("invalid input")
+	// ErrAIBusy indicates another AI generation turn holds an active thread lock.
+	ErrAIBusy = errors.New("ai generation already in progress")
 )
 
 const (
@@ -52,18 +55,24 @@ type Store interface {
 	IsParticipant(ctx context.Context, threadID, userID string) (bool, error)
 	ListMessages(ctx context.Context, threadID string) ([]Message, error)
 	CreateMessageAndTouchThread(ctx context.Context, threadID, senderID, content string) (Message, error)
+	AcquireAILockAndCreateMessage(ctx context.Context, threadID, model string, staleAfter time.Duration) (Message, error)
+	ReleaseAILockOnFailure(ctx context.Context, threadID, messageID string) error
 }
 
-// Service implements threads and messages domain logic.
+// Service implements threads, messages, and async AI trigger domain logic.
 type Service struct {
 	store       Store
 	broadcaster ws.Broadcaster
+	aiEnqueuer  ai.Enqueuer
+	aiModel     string
 }
 
-// NewService constructs a Service backed by store and broadcaster.
-func NewService(store Store, broadcaster ws.Broadcaster) *Service {
+// NewService constructs a Service backed by store, broadcaster, and aiEnqueuer.
+func NewService(store Store, broadcaster ws.Broadcaster, aiEnqueuer ai.Enqueuer) *Service {
 	return &Service{
 		store:       store,
 		broadcaster: broadcaster,
+		aiEnqueuer:  aiEnqueuer,
+		aiModel:     ai.DefaultModelName,
 	}
 }

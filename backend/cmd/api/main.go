@@ -7,6 +7,7 @@ import (
 	"log"
 
 	"github.com/anudeep22003/multiplayer-ai/internal"
+	"github.com/anudeep22003/multiplayer-ai/internal/ai"
 	"github.com/anudeep22003/multiplayer-ai/internal/app"
 	"github.com/anudeep22003/multiplayer-ai/internal/postgres"
 	"github.com/anudeep22003/multiplayer-ai/internal/ws"
@@ -15,6 +16,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/apigatewaymanagementapi"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 	"github.com/joho/godotenv"
 )
@@ -22,6 +24,7 @@ import (
 type config struct {
 	internal.DBConfig
 	internal.WSPushConfig
+	AIQueueURL string `env:"AI_QUEUE_URL,notEmpty"`
 }
 
 func main() {
@@ -51,10 +54,16 @@ func main() {
 	apigwClient := apigatewaymanagementapi.NewFromConfig(awsCfg, func(o *apigatewaymanagementapi.Options) {
 		o.BaseEndpoint = aws.String(cfg.WSManagementEndpoint)
 	})
+	sqsClient := sqs.NewFromConfig(awsCfg)
 
 	connStore := ws.NewDynamoStore(cfg.ConnectionsTable, ddbClient)
 	broadcaster := ws.NewAPIGWBroadcaster(connStore, apigwClient)
-	handler := app.NewHandler(pool, broadcaster)
+	aiEnqueuer := ai.NewSQSEnqueuer(cfg.AIQueueURL, sqsClient)
+	handler := app.NewHandler(app.HandlerDeps{
+		Pool:        pool,
+		Broadcaster: broadcaster,
+		AIEnqueuer:  aiEnqueuer,
+	})
 
 	adapter := httpadapter.NewV2(handler)
 	lambda.Start(adapter.ProxyWithContext)

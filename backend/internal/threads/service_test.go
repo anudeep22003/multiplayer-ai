@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anudeep22003/multiplayer-ai/internal/ai"
 	"github.com/anudeep22003/multiplayer-ai/internal/db"
 	"github.com/anudeep22003/multiplayer-ai/internal/ws"
 )
@@ -37,6 +38,8 @@ type stubStore struct {
 	isParticipantFn     func(ctx context.Context, threadID, userID string) (bool, error)
 	listMessagesFn      func(ctx context.Context, threadID string) ([]Message, error)
 	createMessageFn     func(ctx context.Context, threadID, senderID, content string) (Message, error)
+	acquireAILockFn     func(ctx context.Context, threadID, model string, staleAfter time.Duration) (Message, error)
+	releaseAILockFn     func(ctx context.Context, threadID, messageID string) error
 }
 
 func (s *stubStore) CreateThreadWithParticipant(ctx context.Context, title, inviteToken, userID string) (db.Thread, error) {
@@ -63,6 +66,24 @@ func (s *stubStore) CreateMessageAndTouchThread(ctx context.Context, threadID, s
 	return s.createMessageFn(ctx, threadID, senderID, content)
 }
 
+func (s *stubStore) AcquireAILockAndCreateMessage(ctx context.Context, threadID, model string, staleAfter time.Duration) (Message, error) {
+	return s.acquireAILockFn(ctx, threadID, model, staleAfter)
+}
+
+func (s *stubStore) ReleaseAILockOnFailure(ctx context.Context, threadID, messageID string) error {
+	return s.releaseAILockFn(ctx, threadID, messageID)
+}
+
+type spyEnqueuer struct {
+	jobs []ai.Job
+	err  error
+}
+
+func (e *spyEnqueuer) Enqueue(_ context.Context, job ai.Job) error {
+	e.jobs = append(e.jobs, job)
+	return e.err
+}
+
 func TestServiceCreateThread(t *testing.T) {
 	t.Run("defaults blank title and generates URL-safe invite token", func(t *testing.T) {
 		var gotTitle, gotToken, gotUser string
@@ -81,7 +102,7 @@ func TestServiceCreateThread(t *testing.T) {
 			},
 		}
 
-		svc := NewService(store, ws.NewNoopBroadcaster())
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 		thread, err := svc.CreateThread(context.Background(), "user-1", "   ")
 		if err != nil {
 			t.Fatalf("CreateThread() error = %v", err)
@@ -106,7 +127,7 @@ func TestServiceCreateThread(t *testing.T) {
 			},
 		}
 
-		svc := NewService(store, ws.NewNoopBroadcaster())
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 		if _, err := svc.CreateThread(context.Background(), "user-1", "  Design Chat  "); err != nil {
 			t.Fatalf("CreateThread() error = %v", err)
 		}
@@ -123,7 +144,7 @@ func TestServiceCreateThread(t *testing.T) {
 			},
 		}
 
-		svc := NewService(store, ws.NewNoopBroadcaster())
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 		if _, err := svc.CreateThread(context.Background(), "user-1", "Chat"); !errors.Is(err, wantErr) {
 			t.Fatalf("error = %v, want %v", err, wantErr)
 		}
@@ -141,7 +162,7 @@ func TestServiceListThreads(t *testing.T) {
 		},
 	}
 
-	svc := NewService(store, ws.NewNoopBroadcaster())
+	svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 	got, err := svc.ListThreads(context.Background(), "user-1")
 	if err != nil {
 		t.Fatalf("ListThreads() error = %v", err)
@@ -153,7 +174,7 @@ func TestServiceListThreads(t *testing.T) {
 
 func TestServiceJoinThread(t *testing.T) {
 	t.Run("rejects blank invite token", func(t *testing.T) {
-		svc := NewService(&stubStore{}, ws.NewNoopBroadcaster())
+		svc := NewService(&stubStore{}, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 		if _, err := svc.JoinThread(context.Background(), "user-1", "   "); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("error = %v, want %v", err, ErrInvalidInput)
 		}
@@ -167,7 +188,7 @@ func TestServiceJoinThread(t *testing.T) {
 				return db.Thread{ID: "t-1", InviteToken: token}, nil
 			},
 		}
-		svc := NewService(store, ws.NewNoopBroadcaster())
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 		thread, err := svc.JoinThread(context.Background(), "user-2", "  tok-abc  ")
 		if err != nil {
 			t.Fatalf("JoinThread() error = %v", err)
@@ -183,7 +204,7 @@ func TestServiceJoinThread(t *testing.T) {
 				return db.Thread{}, ErrNotFound
 			},
 		}
-		svc := NewService(store, ws.NewNoopBroadcaster())
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 		if _, err := svc.JoinThread(context.Background(), "user-2", "missing"); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("error = %v, want %v", err, ErrNotFound)
 		}
@@ -197,7 +218,7 @@ func TestServiceListMessages(t *testing.T) {
 				return false, nil
 			},
 		}
-		svc := NewService(store, ws.NewNoopBroadcaster())
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 		if _, err := svc.ListMessages(context.Background(), "t-1", "outsider"); !errors.Is(err, ErrForbidden) {
 			t.Fatalf("error = %v, want %v", err, ErrForbidden)
 		}
@@ -216,7 +237,7 @@ func TestServiceListMessages(t *testing.T) {
 				return want, nil
 			},
 		}
-		svc := NewService(store, ws.NewNoopBroadcaster())
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 		got, err := svc.ListMessages(context.Background(), "t-1", "u-1")
 		if err != nil {
 			t.Fatalf("ListMessages() error = %v", err)
@@ -235,7 +256,7 @@ func TestServiceCreateMessage(t *testing.T) {
 				return false, nil
 			},
 		}
-		svc := NewService(store, spy)
+		svc := NewService(store, spy, ai.NewNoopEnqueuer())
 		if _, err := svc.CreateMessage(context.Background(), "t-1", "outsider", "hello"); !errors.Is(err, ErrForbidden) {
 			t.Fatalf("error = %v, want %v", err, ErrForbidden)
 		}
@@ -251,7 +272,7 @@ func TestServiceCreateMessage(t *testing.T) {
 				return true, nil
 			},
 		}
-		svc := NewService(store, spy)
+		svc := NewService(store, spy, ai.NewNoopEnqueuer())
 		if _, err := svc.CreateMessage(context.Background(), "t-1", "u-1", "   "); !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("error = %v, want %v", err, ErrInvalidInput)
 		}
@@ -283,7 +304,7 @@ func TestServiceCreateMessage(t *testing.T) {
 			},
 		}
 
-		svc := NewService(store, spy)
+		svc := NewService(store, spy, ai.NewNoopEnqueuer())
 		msg, err := svc.CreateMessage(context.Background(), "t-1", "u-1", "  hello world  ")
 		if err != nil {
 			t.Fatalf("CreateMessage() error = %v", err)
@@ -319,13 +340,121 @@ func TestServiceCreateMessage(t *testing.T) {
 			},
 		}
 
-		svc := NewService(store, spy)
+		svc := NewService(store, spy, ai.NewNoopEnqueuer())
 		msg, err := svc.CreateMessage(context.Background(), "t-1", "u-1", "still succeeds")
 		if err != nil {
 			t.Fatalf("CreateMessage() error = %v, want nil", err)
 		}
 		if msg.ID != "m-2" || len(spy.calls) != 1 {
 			t.Fatalf("unexpected result: msg=%+v calls=%d", msg, len(spy.calls))
+		}
+	})
+}
+
+func TestServiceTriggerAI(t *testing.T) {
+	t.Run("returns ErrForbidden for non-participant", func(t *testing.T) {
+		enq := &spyEnqueuer{}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return false, nil
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster(), enq)
+		if _, err := svc.TriggerAI(context.Background(), "t-1", "outsider"); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("error = %v, want %v", err, ErrForbidden)
+		}
+		if len(enq.jobs) != 0 {
+			t.Fatalf("expected no enqueued jobs on forbidden")
+		}
+	})
+
+	t.Run("returns ErrAIBusy when lock is already held", func(t *testing.T) {
+		enq := &spyEnqueuer{}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			acquireAILockFn: func(context.Context, string, string, time.Duration) (Message, error) {
+				return Message{}, ErrAIBusy
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster(), enq)
+		if _, err := svc.TriggerAI(context.Background(), "t-1", "u-1"); !errors.Is(err, ErrAIBusy) {
+			t.Fatalf("error = %v, want %v", err, ErrAIBusy)
+		}
+		if len(enq.jobs) != 0 {
+			t.Fatalf("expected no enqueued jobs when busy")
+		}
+	})
+
+	t.Run("acquires lock, creates pending message, and enqueues job", func(t *testing.T) {
+		enq := &spyEnqueuer{}
+		var gotModel string
+		var gotTTL time.Duration
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			acquireAILockFn: func(_ context.Context, threadID, model string, staleAfter time.Duration) (Message, error) {
+				gotModel, gotTTL = model, staleAfter
+				return Message{
+					ID:       "m-ai-1",
+					ThreadID: threadID,
+					Role:     RoleAssistant,
+					Model:    strPtr(model),
+					Status:   MessageStatusStreaming,
+				}, nil
+			},
+		}
+
+		svc := NewService(store, ws.NewNoopBroadcaster(), enq)
+		msg, err := svc.TriggerAI(context.Background(), "t-1", "u-1")
+		if err != nil {
+			t.Fatalf("TriggerAI() error = %v", err)
+		}
+		if gotModel != ai.DefaultModelName || gotTTL != staleAILockTTL {
+			t.Fatalf("acquire called with (%q, %v)", gotModel, gotTTL)
+		}
+		if msg.ID != "m-ai-1" || msg.Status != MessageStatusStreaming {
+			t.Fatalf("unexpected msg: %+v", msg)
+		}
+		if len(enq.jobs) != 1 || enq.jobs[0] != (ai.Job{ThreadID: "t-1", MessageID: "m-ai-1"}) {
+			t.Fatalf("enqueued jobs = %+v", enq.jobs)
+		}
+	})
+
+	t.Run("releases lock with non-canceled cleanup context when enqueue fails", func(t *testing.T) {
+		wantErr := errors.New("sqs down")
+		enq := &spyEnqueuer{err: wantErr}
+		var releasedThread, releasedMsg string
+		var cleanupCtxAlive bool
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			acquireAILockFn: func(_ context.Context, threadID, model string, _ time.Duration) (Message, error) {
+				return Message{ID: "m-ai-2", ThreadID: threadID, Role: RoleAssistant, Status: MessageStatusStreaming}, nil
+			},
+			releaseAILockFn: func(ctx context.Context, threadID, messageID string) error {
+				releasedThread, releasedMsg = threadID, messageID
+				cleanupCtxAlive = ctx.Err() == nil
+				return nil
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		svc := NewService(store, ws.NewNoopBroadcaster(), enq)
+		_, err := svc.TriggerAI(ctx, "t-1", "u-1")
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+		if releasedThread != "t-1" || releasedMsg != "m-ai-2" {
+			t.Fatalf("released (%q, %q), want (t-1, m-ai-2)", releasedThread, releasedMsg)
+		}
+		if !cleanupCtxAlive {
+			t.Fatal("expected cleanup context to remain uncanceled after caller canceled")
 		}
 	})
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/anudeep22003/multiplayer-ai/internal"
+	"github.com/anudeep22003/multiplayer-ai/internal/ai"
 	"github.com/anudeep22003/multiplayer-ai/internal/db"
 	"github.com/anudeep22003/multiplayer-ai/internal/handlers"
 	"github.com/anudeep22003/multiplayer-ai/internal/postgres"
@@ -28,6 +29,7 @@ type stubService struct {
 	joinThreadFn    func(ctx context.Context, userID, inviteToken string) (db.Thread, error)
 	listMessagesFn  func(ctx context.Context, threadID, userID string) ([]threadssvc.Message, error)
 	createMessageFn func(ctx context.Context, threadID, userID, content string) (threadssvc.Message, error)
+	triggerAIFn     func(ctx context.Context, threadID, userID string) (threadssvc.Message, error)
 }
 
 func (s *stubService) CreateThread(ctx context.Context, userID, title string) (db.Thread, error) {
@@ -48,6 +50,10 @@ func (s *stubService) ListMessages(ctx context.Context, threadID, userID string)
 
 func (s *stubService) CreateMessage(ctx context.Context, threadID, userID, content string) (threadssvc.Message, error) {
 	return s.createMessageFn(ctx, threadID, userID, content)
+}
+
+func (s *stubService) TriggerAI(ctx context.Context, threadID, userID string) (threadssvc.Message, error) {
+	return s.triggerAIFn(ctx, threadID, userID)
 }
 
 func withUser(req *http.Request, userID string) *http.Request {
@@ -171,7 +177,7 @@ func TestCreateThreadIntegration(t *testing.T) {
 	})
 
 	store := threadssvc.NewPostgresStore(pool, queries)
-	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster())
+	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 	mux := handlers.Assemble(handlers.RouteGroup{
 		Prefix:  "/threads",
 		Handler: handlers.Chain(handlers.DevUserMiddleware, handlers.RequireUser)(NewMux(svc)),
@@ -296,7 +302,7 @@ func TestListThreadsIntegration(t *testing.T) {
 	})
 
 	store := threadssvc.NewPostgresStore(pool, queries)
-	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster())
+	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 
 	t1, err := svc.CreateThread(t.Context(), userA.ID, "Older")
 	if err != nil {
@@ -440,7 +446,7 @@ func TestJoinThreadIntegration(t *testing.T) {
 	})
 
 	store := threadssvc.NewPostgresStore(pool, queries)
-	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster())
+	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 
 	created, err := svc.CreateThread(t.Context(), owner.ID, "Joinable")
 	if err != nil {
@@ -593,7 +599,7 @@ func TestListMessagesIntegration(t *testing.T) {
 	})
 
 	store := threadssvc.NewPostgresStore(pool, queries)
-	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster())
+	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 	thread, err := svc.CreateThread(t.Context(), alice.ID, "Msg Thread")
 	if err != nil {
 		t.Fatal(err)
@@ -780,7 +786,7 @@ func TestCreateMessageIntegration(t *testing.T) {
 
 	spy := &recordingBroadcaster{}
 	store := threadssvc.NewPostgresStore(pool, queries)
-	svc := threadssvc.NewService(store, spy)
+	svc := threadssvc.NewService(store, spy, ai.NewNoopEnqueuer())
 	thread, err := svc.CreateThread(t.Context(), alice.ID, "Live Chat")
 	if err != nil {
 		t.Fatal(err)
@@ -859,5 +865,199 @@ func TestCreateMessageIntegration(t *testing.T) {
 	}
 	if frame.Type != "user_message_created" || frame.ThreadID != thread.ID || frame.Message.ID != got.Message.ID || frame.Message.SenderUsername == nil || *frame.Message.SenderUsername != alice.Username {
 		t.Fatalf("unexpected broadcast frame: %+v", frame)
+	}
+}
+
+func TestTriggerAI(t *testing.T) {
+	const (
+		userID   = "a035565a-896f-4fdf-9b5a-185e78fb0128"
+		threadID = "b035565a-896f-4fdf-9b5a-185e78fb0128"
+	)
+
+	t.Run("returns 202 Accepted with streaming assistant message", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		svc := &stubService{
+			triggerAIFn: func(_ context.Context, tid, uid string) (threadssvc.Message, error) {
+				if tid != threadID || uid != userID {
+					t.Fatalf("got (%q, %q)", tid, uid)
+				}
+				return threadssvc.Message{
+					ID:        "m-ai-1",
+					ThreadID:  tid,
+					Role:      threadssvc.RoleAssistant,
+					Model:     strPtr(ai.DefaultModelName),
+					Status:    threadssvc.MessageStatusStreaming,
+					CreatedAt: now,
+				}, nil
+			},
+		}
+
+		req := withUser(httptest.NewRequest(http.MethodPost, "/"+threadID+"/ai", nil), userID)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusAccepted, rec.Body.String())
+		}
+
+		var got struct {
+			Message threadssvc.Message `json:"message"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Message.ID != "m-ai-1" || got.Message.Role != threadssvc.RoleAssistant || got.Message.Status != threadssvc.MessageStatusStreaming {
+			t.Fatalf("unexpected message: %+v", got.Message)
+		}
+		if got.Message.SenderID != nil || got.Message.SenderUsername != nil {
+			t.Fatalf("expected nil sender fields for assistant, got %+v", got.Message)
+		}
+		if got.Message.Model == nil || *got.Message.Model != ai.DefaultModelName {
+			t.Fatalf("model = %v, want %q", got.Message.Model, ai.DefaultModelName)
+		}
+	})
+
+	t.Run("returns 409 Conflict when AI generation is already active", func(t *testing.T) {
+		svc := &stubService{
+			triggerAIFn: func(context.Context, string, string) (threadssvc.Message, error) {
+				return threadssvc.Message{}, threadssvc.ErrAIBusy
+			},
+		}
+		req := withUser(httptest.NewRequest(http.MethodPost, "/"+threadID+"/ai", nil), userID)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusConflict)
+		}
+	})
+
+	t.Run("returns 403 for non-participant", func(t *testing.T) {
+		svc := &stubService{
+			triggerAIFn: func(context.Context, string, string) (threadssvc.Message, error) {
+				return threadssvc.Message{}, threadssvc.ErrForbidden
+			},
+		}
+		req := withUser(httptest.NewRequest(http.MethodPost, "/"+threadID+"/ai", nil), userID)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusForbidden)
+		}
+	})
+
+	t.Run("returns 400 on invalid thread UUID", func(t *testing.T) {
+		req := withUser(httptest.NewRequest(http.MethodPost, "/not-a-uuid/ai", nil), userID)
+		rec := httptest.NewRecorder()
+		NewMux(&stubService{}).ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+		}
+	})
+
+	t.Run("returns 401 when user is missing", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		NewMux(&stubService{}).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/"+threadID+"/ai", nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+		}
+	})
+
+	t.Run("returns 500 without leaking internal error", func(t *testing.T) {
+		svc := &stubService{
+			triggerAIFn: func(context.Context, string, string) (threadssvc.Message, error) {
+				return threadssvc.Message{}, errors.New("secret sqs error")
+			},
+		}
+		req := withUser(httptest.NewRequest(http.MethodPost, "/"+threadID+"/ai", nil), userID)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+		}
+		if strings.Contains(rec.Body.String(), "secret") {
+			t.Fatalf("leaked internal error: %q", rec.Body.String())
+		}
+	})
+}
+
+func TestTriggerAIIntegration(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+
+	cfg := internal.DBConfig{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
+	pool, err := postgres.NewPool(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	queries := db.New(pool)
+	suffix := time.Now().UnixNano()
+	alice, err := queries.UpsertUser(t.Context(), fmt.Sprintf("ai_alice_%d", suffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM users WHERE id = $1", alice.ID)
+	})
+
+	store := threadssvc.NewPostgresStore(pool, queries)
+	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
+	thread, err := svc.CreateThread(t.Context(), alice.ID, "AI Thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM threads WHERE id = $1", thread.ID)
+	})
+
+	mux := handlers.Assemble(handlers.RouteGroup{
+		Prefix:  "/threads",
+		Handler: handlers.Chain(handlers.DevUserMiddleware, handlers.RequireUser)(NewMux(svc)),
+	})
+
+	// First trigger succeeds with 202.
+	req1 := httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/ai", nil)
+	req1.Header.Set("X-Dev-User-Id", alice.ID)
+	rec1 := httptest.NewRecorder()
+	mux.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusAccepted {
+		t.Fatalf("first trigger status = %d, want %d: %s", rec1.Code, http.StatusAccepted, rec1.Body.String())
+	}
+	var got1 struct {
+		Message threadssvc.Message `json:"message"`
+	}
+	if err := json.Unmarshal(rec1.Body.Bytes(), &got1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second concurrent trigger returns 409 Conflict.
+	req2 := httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/ai", nil)
+	req2.Header.Set("X-Dev-User-Id", alice.ID)
+	rec2 := httptest.NewRecorder()
+	mux.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusConflict {
+		t.Fatalf("concurrent trigger status = %d, want %d", rec2.Code, http.StatusConflict)
+	}
+
+	// Backdate ai_locked_at past 5 minutes -> stale reclaim succeeds and fails M1.
+	if _, err := pool.Exec(t.Context(), "UPDATE threads SET ai_locked_at = NOW() - INTERVAL '6 minutes' WHERE id = $1", thread.ID); err != nil {
+		t.Fatal(err)
+	}
+	req3 := httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/ai", nil)
+	req3.Header.Set("X-Dev-User-Id", alice.ID)
+	rec3 := httptest.NewRecorder()
+	mux.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusAccepted {
+		t.Fatalf("reclaim trigger status = %d, want %d: %s", rec3.Code, http.StatusAccepted, rec3.Body.String())
+	}
+	var m1Status string
+	if err := pool.QueryRow(t.Context(), "SELECT status FROM messages WHERE id = $1", got1.Message.ID).Scan(&m1Status); err != nil {
+		t.Fatal(err)
+	}
+	if m1Status != threadssvc.MessageStatusFailed {
+		t.Fatalf("stale message status = %q, want %q", m1Status, threadssvc.MessageStatusFailed)
 	}
 }
