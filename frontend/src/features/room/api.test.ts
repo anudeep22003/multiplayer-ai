@@ -6,6 +6,7 @@ import {
   mergeMessageInList,
   parseMessage,
   parseMessageList,
+  reconcileFetchedMessages,
   upsertStreamingMessage,
 } from "./api";
 import type { Message } from "./contracts";
@@ -181,5 +182,75 @@ describe("room api", () => {
       makeAssistantMessage({ id: "ai-2", status: "complete", content: "Done" }),
     ];
     expect(markStreamFailed(complete, "ai-2")[0].status).toBe("complete");
+  });
+
+  it("reconcileFetchedMessages preserves ahead streaming rows and accepts ahead checkpoints or terminal rows", () => {
+    const userMsg = makeMessage({ id: "m-1" });
+    const cachedStreaming = makeAssistantMessage({
+      id: "ai-1",
+      status: "streaming",
+      seq: 3,
+      content: "Hello world",
+    });
+
+    // Older Postgres streaming snapshot (seq: 0) must not wipe streamed chunks.
+    const fetchedStale = [
+      userMsg,
+      makeAssistantMessage({
+        id: "ai-1",
+        status: "streaming",
+        seq: 0,
+        content: "",
+      }),
+    ];
+    expect(
+      reconcileFetchedMessages([userMsg, cachedStreaming], fetchedStale),
+    ).toEqual([userMsg, cachedStreaming]);
+
+    // Step 5 server checkpoint ahead of cache (seq: 5 > 3) replaces cached row.
+    const fetchedAhead = [
+      userMsg,
+      makeAssistantMessage({
+        id: "ai-1",
+        status: "streaming",
+        seq: 5,
+        content: "Hello world from DB",
+      }),
+    ];
+    expect(
+      reconcileFetchedMessages([userMsg, cachedStreaming], fetchedAhead),
+    ).toEqual(fetchedAhead);
+
+    // Terminal server rows ("complete" | "failed") always win.
+    const fetchedComplete = [
+      userMsg,
+      makeAssistantMessage({
+        id: "ai-1",
+        status: "complete",
+        seq: 5,
+        content: "Final text",
+      }),
+    ];
+    expect(
+      reconcileFetchedMessages([userMsg, cachedStreaming], fetchedComplete),
+    ).toEqual(fetchedComplete);
+
+    const fetchedFailed = [
+      userMsg,
+      makeAssistantMessage({
+        id: "ai-1",
+        status: "failed",
+        seq: 0,
+        content: "",
+      }),
+    ];
+    expect(
+      reconcileFetchedMessages([userMsg, cachedStreaming], fetchedFailed),
+    ).toEqual(fetchedFailed);
+
+    // Older pre-insert snapshot missing `ai-1` still keeps cached streaming row sorted in place.
+    expect(
+      reconcileFetchedMessages([userMsg, cachedStreaming], [userMsg]),
+    ).toEqual([userMsg, cachedStreaming]);
   });
 });

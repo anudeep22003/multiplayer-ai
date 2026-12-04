@@ -197,6 +197,53 @@ export function markStreamFailed(
   return list.map((message) => (message.id === messageId ? updated : message));
 }
 
+/**
+ * Reconciles a REST `GET /threads/{id}/messages` snapshot against the live query cache.
+ *
+ * Prevents an in-flight or reconnect fetch from regressing an actively streaming
+ * assistant row back to an older Postgres snapshot (`seq: 0` in Step 4 or an older
+ * 2s checkpoint in Step 5), while always accepting terminal (`complete` / `failed`)
+ * or higher-`seq` server rows.
+ */
+export function reconcileFetchedMessages(
+  cached: ReadonlyArray<Message> | undefined,
+  fetched: ReadonlyArray<Message>,
+): ReadonlyArray<Message> {
+  if (!cached || cached.length === 0) {
+    return fetched;
+  }
+
+  const cachedById = new Map(cached.map((message) => [message.id, message]));
+  const fetchedIds = new Set<MessageId>();
+
+  const reconciled = fetched.map((serverMsg) => {
+    fetchedIds.add(serverMsg.id);
+    const localMsg = cachedById.get(serverMsg.id);
+    if (
+      localMsg &&
+      serverMsg.status === "streaming" &&
+      localMsg.status === "streaming" &&
+      localMsg.seq > serverMsg.seq
+    ) {
+      return localMsg;
+    }
+    return serverMsg;
+  });
+
+  // Preserve in-flight streaming assistant messages absent from an older pre-insert snapshot.
+  let preservedMissingStreaming = false;
+  for (const localMsg of cached) {
+    if (localMsg.status === "streaming" && !fetchedIds.has(localMsg.id)) {
+      reconciled.push(localMsg);
+      preservedMissingStreaming = true;
+    }
+  }
+
+  return preservedMissingStreaming
+    ? reconciled.sort(compareMessagesAsc)
+    : reconciled;
+}
+
 /** Production HTTP implementation of `RoomGateway` backed by `src/api/client.ts`. */
 export const roomApi: RoomGateway = {
   async listMessages(

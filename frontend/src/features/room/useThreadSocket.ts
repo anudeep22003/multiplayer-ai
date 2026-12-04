@@ -7,7 +7,8 @@
  * - Only opens a socket when `enabled` is true (after REST `GET /threads/:id/messages`
  *   succeeds), preventing wasted `$connect` Lambda calls on 403/400 visits.
  * - Translates incoming server frames into domain events (`message.confirmed`,
- *   `socket.reconnected`) so Room and Lobby caches react without coupling to sockets.
+ *   `ai.stream.*`, `socket.reconnected`) so Room and Lobby caches react without
+ *   coupling to sockets.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -27,6 +28,8 @@ export interface UseThreadSocketParams {
   readonly enabled: boolean;
   readonly gateway?: ThreadSocketGateway;
   readonly eventBus?: { emit(event: RoomEvent): void };
+  readonly onStatusChange?: (status: SocketConnectionStatus) => void;
+  readonly onAIStreamEvent?: () => void;
 }
 
 export interface UseThreadSocketResult {
@@ -40,6 +43,8 @@ export function useThreadSocket({
   enabled,
   gateway = threadSocketGateway,
   eventBus,
+  onStatusChange,
+  onAIStreamEvent,
 }: UseThreadSocketParams): UseThreadSocketResult {
   const defaultEventBus = useAppEventBus();
   const activeEventBus = eventBus ?? defaultEventBus;
@@ -47,11 +52,16 @@ export function useThreadSocket({
   const [socketStatus, setSocketStatus] =
     useState<SocketConnectionStatus>("disconnected");
   const subscriptionRef = useRef<ThreadSocketSubscription | null>(null);
+  const onStatusChangeRef = useRef(onStatusChange);
+  onStatusChangeRef.current = onStatusChange;
+  const onAIStreamEventRef = useRef(onAIStreamEvent);
+  onAIStreamEventRef.current = onAIStreamEvent;
 
   // Synchronize external WebSocket subscription with the active verified thread.
   useEffect(() => {
     if (!enabled) {
       subscriptionRef.current = null;
+      onStatusChangeRef.current?.("disconnected");
       return;
     }
 
@@ -63,6 +73,7 @@ export function useThreadSocket({
         onStatusChange(status) {
           if (active) {
             setSocketStatus(status);
+            onStatusChangeRef.current?.(status);
           }
         },
         onEvent(event) {
@@ -97,6 +108,7 @@ export function useThreadSocket({
                 },
                 source: "ws",
               });
+              onAIStreamEventRef.current?.();
               break;
             case "ai_stream_chunk":
               activeEventBus.emit({
@@ -106,6 +118,7 @@ export function useThreadSocket({
                 delta: event.delta,
                 seq: event.seq,
               });
+              onAIStreamEventRef.current?.();
               break;
             case "ai_stream_completed":
               activeEventBus.emit({
@@ -114,6 +127,7 @@ export function useThreadSocket({
                 message: event.message,
                 source: "ws",
               });
+              onAIStreamEventRef.current?.();
               break;
             case "ai_stream_failed":
               activeEventBus.emit({
@@ -122,6 +136,7 @@ export function useThreadSocket({
                 messageId: event.messageId,
                 error: event.error,
               });
+              onAIStreamEventRef.current?.();
               break;
           }
         },
@@ -142,6 +157,7 @@ export function useThreadSocket({
       active = false;
       subscriptionRef.current = null;
       subscription.close();
+      onStatusChangeRef.current?.("disconnected");
     };
   }, [activeEventBus, enabled, gateway, threadId, userId]);
 

@@ -3,7 +3,7 @@
  * (`RoomPage` + `MessageList` + `MessageComposer` + `useThreadSocket` + EventBus sync).
  */
 
-import { QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
@@ -672,6 +672,223 @@ describe("Thread Room (browser)", () => {
     await screen.getByRole("button", { name: "Ask AI" }).click();
     await expect
       .element(screen.getByText("AI is already responding in this thread."))
+      .toBeVisible();
+  });
+
+  it("clears 409 Conflict error once ai_stream_started or ai_stream_completed arrives over WebSocket", async () => {
+    const fakeSocket = createFakeSocketGateway(true);
+    const triggerAI = vi
+      .fn<RoomGateway["triggerAI"]>()
+      .mockRejectedValue(new ApiError("conflict", "busy", 409));
+
+    const screen = await renderRoomApp({
+      roomGateway: {
+        listMessages: vi
+          .fn()
+          .mockResolvedValue([makeMessage({ id: "m-1", content: "Hi" })]),
+        createMessage: vi.fn(),
+        triggerAI,
+      },
+      socketGateway: fakeSocket.gateway,
+    });
+
+    await expect.element(screen.getByText("Live")).toBeVisible();
+
+    // 409 shows banner initially, then clears as soon as ai_stream_started arrives.
+    await screen.getByRole("button", { name: "Ask AI" }).click();
+    await expect
+      .element(screen.getByText("AI is already responding in this thread."))
+      .toBeVisible();
+
+    fakeSocket.emitEvent({
+      type: "ai_stream_started",
+      threadId: "t-1",
+      messageId: "ai-race-1",
+      model: "mock-v1",
+      createdAt: "2026-12-01T10:05:00Z",
+    });
+
+    await expect
+      .element(screen.getByText("AI is already responding in this thread."))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByText("Thinking…")).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "AI is responding…" }))
+      .toBeDisabled();
+
+    // Complete stream, trigger another 409, and verify direct ai_stream_completed clears it too.
+    fakeSocket.emitEvent({
+      type: "ai_stream_completed",
+      threadId: "t-1",
+      message: makeMessage({
+        id: "ai-race-1",
+        role: "assistant",
+        senderId: null,
+        senderUsername: null,
+        model: "mock-v1",
+        status: "complete",
+        seq: 1,
+        content: "Done 1",
+        createdAt: "2026-12-01T10:05:05Z",
+      }),
+    });
+
+    await screen.getByRole("button", { name: "Ask AI" }).click();
+    await expect
+      .element(screen.getByText("AI is already responding in this thread."))
+      .toBeVisible();
+
+    fakeSocket.emitEvent({
+      type: "ai_stream_completed",
+      threadId: "t-1",
+      message: makeMessage({
+        id: "ai-race-2",
+        role: "assistant",
+        senderId: null,
+        senderUsername: null,
+        model: "mock-v1",
+        status: "complete",
+        seq: 1,
+        content: "Done 2",
+        createdAt: "2026-12-01T10:06:00Z",
+      }),
+    });
+
+    await expect
+      .element(screen.getByText("AI is already responding in this thread."))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByText("Done 2")).toBeVisible();
+  });
+
+  it("skips refetchOnWindowFocus while WebSocket is connected and refetches when disconnected", async () => {
+    const listMessages = vi
+      .fn<RoomGateway["listMessages"]>()
+      .mockResolvedValue([makeMessage({ id: "m-1", content: "Initial" })]);
+    const fakeSocket = createFakeSocketGateway(true);
+
+    try {
+      const screen = await renderRoomApp({
+        roomGateway: { listMessages, createMessage: vi.fn() },
+        socketGateway: fakeSocket.gateway,
+      });
+
+      await expect.element(screen.getByText("Live")).toBeVisible();
+      expect(listMessages).toHaveBeenCalledTimes(1);
+
+      // Focus switch while Live must NOT refetch.
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await Promise.resolve();
+      expect(listMessages).toHaveBeenCalledTimes(1);
+
+      // Drop socket and refocus -> must refetch to catch missed updates.
+      fakeSocket.emitStatus("disconnected");
+      await expect
+        .element(screen.getByText("Offline — live updates paused"))
+        .toBeVisible();
+
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      await vi.waitFor(() => {
+        expect(listMessages).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it("preserves live streamed chunks when an in-flight reconnect refetch resolves with stale seq: 0", async () => {
+    let resolveRefetch!: (messages: ReadonlyArray<Message>) => void;
+    const inFlightRefetch = new Promise<ReadonlyArray<Message>>((resolve) => {
+      resolveRefetch = resolve;
+    });
+
+    const initialMsg = makeMessage({ id: "m-1", content: "Prompt?" });
+    const listMessages = vi
+      .fn<RoomGateway["listMessages"]>()
+      .mockResolvedValueOnce([initialMsg])
+      .mockImplementationOnce(() => inFlightRefetch);
+    const fakeSocket = createFakeSocketGateway(true);
+
+    const screen = await renderRoomApp({
+      roomGateway: { listMessages, createMessage: vi.fn() },
+      socketGateway: fakeSocket.gateway,
+    });
+
+    await expect.element(screen.getByText("Prompt?")).toBeVisible();
+
+    fakeSocket.emitEvent({
+      type: "ai_stream_started",
+      threadId: "t-1",
+      messageId: "ai-race",
+      model: "mock-v1",
+      createdAt: "2026-12-01T11:00:00Z",
+    });
+    fakeSocket.emitEvent({
+      type: "ai_stream_chunk",
+      threadId: "t-1",
+      messageId: "ai-race",
+      delta: "Live ",
+      seq: 1,
+    });
+    fakeSocket.emitEvent({
+      type: "ai_stream_chunk",
+      threadId: "t-1",
+      messageId: "ai-race",
+      delta: "chunks",
+      seq: 2,
+    });
+    await expect.element(screen.getByText("Live chunks")).toBeVisible();
+
+    // Trigger reconnect invalidation -> holds listMessages in flight.
+    fakeSocket.emitReconnected();
+    await vi.waitFor(() => {
+      expect(listMessages).toHaveBeenCalledTimes(2);
+    });
+
+    // While HTTP refetch is mid-air, chunk 3 arrives.
+    fakeSocket.emitEvent({
+      type: "ai_stream_chunk",
+      threadId: "t-1",
+      messageId: "ai-race",
+      delta: " streaming",
+      seq: 3,
+    });
+    await expect
+      .element(screen.getByText("Live chunks streaming"))
+      .toBeVisible();
+
+    // Now resolve the HTTP refetch with Postgres's older seq: 0 streaming row.
+    resolveRefetch([
+      initialMsg,
+      makeMessage({
+        id: "ai-race",
+        role: "assistant",
+        senderId: null,
+        senderUsername: null,
+        model: "mock-v1",
+        status: "streaming",
+        seq: 0,
+        content: "",
+        createdAt: "2026-12-01T11:00:00Z",
+      }),
+    ]);
+    await Promise.resolve();
+
+    // Live streamed chunks must survive, and seq 4 appends right onto seq 3.
+    await expect
+      .element(screen.getByText("Live chunks streaming"))
+      .toBeVisible();
+
+    fakeSocket.emitEvent({
+      type: "ai_stream_chunk",
+      threadId: "t-1",
+      messageId: "ai-race",
+      delta: " smoothly.",
+      seq: 4,
+    });
+    await expect
+      .element(screen.getByText("Live chunks streaming smoothly."))
       .toBeVisible();
   });
 });

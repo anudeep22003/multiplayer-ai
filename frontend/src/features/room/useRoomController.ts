@@ -9,14 +9,17 @@
  *   cache and Lobby's sidebar thread order stay in sync without sibling imports.
  */
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRef } from "react";
 import { useAppEventBus } from "@/app/AppRuntimeContext";
 import type { ThreadId, UserId } from "@/domain/thread";
-import { roomApi, roomQueryKeys } from "./api";
+import { reconcileFetchedMessages, roomApi, roomQueryKeys } from "./api";
 import type {
+  Message,
   RoomController,
   RoomEvent,
   RoomGateway,
+  SocketConnectionStatus,
   ThreadSocketGateway,
 } from "./contracts";
 import {
@@ -40,12 +43,25 @@ export function useRoomController(
   options: UseRoomControllerOptions = {},
 ): RoomController {
   const defaultEventBus = useAppEventBus();
+  const queryClient = useQueryClient();
   const gateway = options.gateway ?? roomApi;
   const eventBus = options.eventBus ?? defaultEventBus;
 
+  const socketStatusRef = useRef<SocketConnectionStatus>("disconnected");
+  const triggerHasErrorRef = useRef(false);
+
   const messagesQuery = useQuery({
     queryKey: roomQueryKeys.messages(threadId),
-    queryFn: ({ signal }) => gateway.listMessages(threadId, signal),
+    queryFn: async ({ signal }) => {
+      const fetched = await gateway.listMessages(threadId, signal);
+      const cached = queryClient.getQueryData<ReadonlyArray<Message>>(
+        roomQueryKeys.messages(threadId),
+      );
+      return reconcileFetchedMessages(cached, fetched);
+    },
+    // Only refetch on window focus when the WebSocket is not live;
+    // `socket.reconnected` already invalidates and resyncs after real drops.
+    refetchOnWindowFocus: () => socketStatusRef.current !== "connected",
   });
 
   const sendMutation = useMutation({
@@ -63,7 +79,14 @@ export function useRoomController(
 
   const triggerAIMutation = useMutation({
     mutationFn: () => gateway.triggerAI(threadId),
+    onMutate: () => {
+      triggerHasErrorRef.current = false;
+    },
+    onError: () => {
+      triggerHasErrorRef.current = true;
+    },
     onSuccess: (message) => {
+      triggerHasErrorRef.current = false;
       eventBus.emit({
         type: "ai.stream.started",
         threadId,
@@ -93,6 +116,15 @@ export function useRoomController(
     enabled: feedState.status === "ready",
     gateway: options.socketGateway,
     eventBus,
+    onStatusChange(status) {
+      socketStatusRef.current = status;
+    },
+    onAIStreamEvent() {
+      if (triggerHasErrorRef.current) {
+        triggerHasErrorRef.current = false;
+        triggerAIMutation.reset();
+      }
+    },
   });
 
   async function sendMessage(content: string): Promise<boolean> {
@@ -129,6 +161,7 @@ export function useRoomController(
   }
 
   function clearTriggerAIError() {
+    triggerHasErrorRef.current = false;
     if (triggerAIMutation.isError) {
       triggerAIMutation.reset();
     }
