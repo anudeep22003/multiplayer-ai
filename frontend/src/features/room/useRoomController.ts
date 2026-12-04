@@ -48,7 +48,6 @@ export function useRoomController(
   const eventBus = options.eventBus ?? defaultEventBus;
 
   const socketStatusRef = useRef<SocketConnectionStatus>("disconnected");
-  const triggerHasErrorRef = useRef(false);
 
   const messagesQuery = useQuery({
     queryKey: roomQueryKeys.messages(threadId),
@@ -79,14 +78,7 @@ export function useRoomController(
 
   const triggerAIMutation = useMutation({
     mutationFn: () => gateway.triggerAI(threadId),
-    onMutate: () => {
-      triggerHasErrorRef.current = false;
-    },
-    onError: () => {
-      triggerHasErrorRef.current = true;
-    },
     onSuccess: (message) => {
-      triggerHasErrorRef.current = false;
       eventBus.emit({
         type: "ai.stream.started",
         threadId,
@@ -116,12 +108,16 @@ export function useRoomController(
     enabled: feedState.status === "ready",
     gateway: options.socketGateway,
     eventBus,
+    // Sync live socket status into `socketStatusRef` synchronously so
+    // `messagesQuery.refetchOnWindowFocus` (declared above) reads current state.
     onStatusChange(status) {
       socketStatusRef.current = status;
     },
+    // Clear any stale Ask AI mutation error (e.g. a 409 conflict race) once a
+    // remote stream starts or finishes; otherwise TanStack's mutation error
+    // stays stuck red even after the AI finishes responding.
     onAIStreamEvent() {
-      if (triggerHasErrorRef.current) {
-        triggerHasErrorRef.current = false;
+      if (triggerAIMutation.isError) {
         triggerAIMutation.reset();
       }
     },
@@ -161,7 +157,6 @@ export function useRoomController(
   }
 
   function clearTriggerAIError() {
-    triggerHasErrorRef.current = false;
     if (triggerAIMutation.isError) {
       triggerAIMutation.reset();
     }

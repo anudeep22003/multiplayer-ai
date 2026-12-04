@@ -52,6 +52,7 @@ export function useThreadSocket({
   const [socketStatus, setSocketStatus] =
     useState<SocketConnectionStatus>("disconnected");
   const subscriptionRef = useRef<ThreadSocketSubscription | null>(null);
+  // Kept in refs so updating inline callbacks from callers never tears down and reconnects the socket.
   const onStatusChangeRef = useRef(onStatusChange);
   onStatusChangeRef.current = onStatusChange;
   const onAIStreamEventRef = useRef(onAIStreamEvent);
@@ -118,7 +119,6 @@ export function useThreadSocket({
                 delta: event.delta,
                 seq: event.seq,
               });
-              onAIStreamEventRef.current?.();
               break;
             case "ai_stream_completed":
               activeEventBus.emit({
