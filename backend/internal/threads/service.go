@@ -3,6 +3,7 @@ package threads
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/anudeep22003/multiplayer-ai/internal/ai"
@@ -75,4 +76,12 @@ func NewService(store Store, broadcaster ws.Broadcaster, aiEnqueuer ai.Enqueuer)
 		aiEnqueuer:  aiEnqueuer,
 		aiModel:     ai.DefaultModelName,
 	}
+}
+
+// WithAIModel overrides the canonical model recorded on new pending assistant messages.
+func (s *Service) WithAIModel(model string) *Service {
+	if trimmed := strings.TrimSpace(model); trimmed != "" {
+		s.aiModel = trimmed
+	}
+	return s
 }

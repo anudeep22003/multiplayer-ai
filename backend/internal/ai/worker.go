@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	defaultStreamTimeout   = 90 * time.Second
 	workerBroadcastTimeout = 5 * time.Second
 	workerCleanupTimeout   = 5 * time.Second
 	publicStreamFailureMsg = "AI response generation failed"
@@ -22,16 +23,27 @@ type Worker struct {
 	provider      Provider
 	broadcaster   ws.Broadcaster
 	flushInterval time.Duration
+	streamTimeout time.Duration
 }
 
-// NewWorker constructs a Worker with the default 75ms WebSocket chunk flush interval.
+// NewWorker constructs a Worker with the default 75ms WebSocket chunk flush interval
+// and a 90s LLM stream deadline so cleanup headroom remains inside a 120s Lambda invocation.
 func NewWorker(store Store, provider Provider, broadcaster ws.Broadcaster) *Worker {
 	return &Worker{
 		store:         store,
 		provider:      provider,
 		broadcaster:   broadcaster,
 		flushInterval: DefaultFlushInterval,
+		streamTimeout: defaultStreamTimeout,
 	}
+}
+
+// WithStreamTimeout overrides the maximum duration allowed for a single provider stream.
+func (w *Worker) WithStreamTimeout(d time.Duration) *Worker {
+	if d > 0 {
+		w.streamTimeout = d
+	}
+	return w
 }
 
 // ProcessJob executes a single queued AI job if messageID is still the active fenced lock owner.
@@ -71,9 +83,12 @@ func (w *Worker) ProcessJob(ctx context.Context, job Job) error {
 		CreatedAt: claimed.CreatedAt,
 	})
 
-	tokensCh, errCh := w.provider.Stream(ctx, history)
-	fullContent, lastSeq, batchErr := batchTokens(ctx, tokensCh, w.flushInterval, func(delta string, seq int32) error {
-		w.broadcastJSON(ctx, job.ThreadID, EventStreamChunk, StreamChunkEvent{
+	streamCtx, cancel := context.WithTimeout(ctx, w.streamTimeout)
+	defer cancel()
+
+	tokensCh, errCh := w.provider.Stream(streamCtx, history)
+	fullContent, lastSeq, batchErr := batchTokens(streamCtx, tokensCh, w.flushInterval, func(delta string, seq int32) error {
+		w.broadcastJSON(streamCtx, job.ThreadID, EventStreamChunk, StreamChunkEvent{
 			Type:      EventStreamChunk,
 			ThreadID:  job.ThreadID,
 			MessageID: job.MessageID,

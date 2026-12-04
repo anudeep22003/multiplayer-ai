@@ -24,6 +24,7 @@ import (
 type config struct {
 	internal.DBConfig
 	internal.WSPushConfig
+	internal.AIModelConfig
 	AIQueueURL string `env:"AI_QUEUE_URL,notEmpty"`
 }
 
@@ -63,6 +64,7 @@ func main() {
 		Pool:        pool,
 		Broadcaster: broadcaster,
 		AIEnqueuer:  aiEnqueuer,
+		AIModel:     cfg.AIModel,
 	})
 
 	adapter := httpadapter.NewV2(handler)

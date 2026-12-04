@@ -457,4 +457,26 @@ func TestServiceTriggerAI(t *testing.T) {
 			t.Fatal("expected cleanup context to remain uncanceled after caller canceled")
 		}
 	})
+
+	t.Run("records configured AI model on pending assistant message", func(t *testing.T) {
+		var recordedModel string
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			acquireAILockFn: func(_ context.Context, threadID, model string, _ time.Duration) (Message, error) {
+				recordedModel = model
+				return Message{ID: "m-ai-3", ThreadID: threadID, Role: RoleAssistant, Model: &model, Status: MessageStatusStreaming}, nil
+			},
+		}
+
+		svc := NewService(store, ws.NewNoopBroadcaster(), &spyEnqueuer{}).WithAIModel("gpt-5-mini")
+		msg, err := svc.TriggerAI(context.Background(), "t-1", "u-1")
+		if err != nil {
+			t.Fatalf("TriggerAI() unexpected error: %v", err)
+		}
+		if recordedModel != "gpt-5-mini" || msg.Model == nil || *msg.Model != "gpt-5-mini" {
+			t.Fatalf("recordedModel = %q, msg.Model = %v, want gpt-5-mini", recordedModel, msg.Model)
+		}
+	})
 }

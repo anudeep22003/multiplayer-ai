@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/anudeep22003/multiplayer-ai/internal"
 	"github.com/anudeep22003/multiplayer-ai/internal/ai"
 	"github.com/aws/aws-lambda-go/events"
 )
@@ -57,6 +58,57 @@ func TestWorkerLambdaHandler(t *testing.T) {
 		})
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+	})
+}
+
+func TestBuildProvider(t *testing.T) {
+	t.Parallel()
+
+	t.Run("selects mock provider without openai credentials", func(t *testing.T) {
+		t.Parallel()
+
+		p, err := buildProvider(internal.AIWorkerConfig{AIProvider: "mock"})
+		if err != nil {
+			t.Fatalf("buildProvider(mock) error = %v", err)
+		}
+		if p.ModelName() != ai.DefaultModelName {
+			t.Errorf("ModelName = %q, want %q", p.ModelName(), ai.DefaultModelName)
+		}
+	})
+
+	t.Run("selects openai provider with configured model", func(t *testing.T) {
+		t.Parallel()
+
+		p, err := buildProvider(internal.AIWorkerConfig{
+			AIModelConfig: internal.AIModelConfig{AIModel: "gpt-5-mini"},
+			AIProvider:    "openai",
+			OpenAIAPIKey:  "sk-test",
+		})
+		if err != nil {
+			t.Fatalf("buildProvider(openai) error = %v", err)
+		}
+		if p.ModelName() != "gpt-5-mini" {
+			t.Errorf("ModelName = %q, want gpt-5-mini", p.ModelName())
+		}
+	})
+
+	t.Run("fails fast when openai key is missing", func(t *testing.T) {
+		t.Parallel()
+
+		if _, err := buildProvider(internal.AIWorkerConfig{
+			AIModelConfig: internal.AIModelConfig{AIModel: "gpt-5-mini"},
+			AIProvider:    "openai",
+		}); err == nil {
+			t.Fatal("expected error when OPENAI_API_KEY is empty")
+		}
+	})
+
+	t.Run("rejects unsupported AI_PROVIDER", func(t *testing.T) {
+		t.Parallel()
+
+		if _, err := buildProvider(internal.AIWorkerConfig{AIProvider: "unknown"}); err == nil {
+			t.Fatal("expected error for unknown provider")
 		}
 	})
 }

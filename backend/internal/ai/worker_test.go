@@ -62,6 +62,24 @@ func (p *scriptProvider) Stream(_ context.Context, _ []HistoryMessage) (<-chan s
 	return tokensCh, errCh
 }
 
+type blockingProvider struct {
+	model string
+}
+
+func (p *blockingProvider) ModelName() string { return p.model }
+
+func (p *blockingProvider) Stream(ctx context.Context, _ []HistoryMessage) (<-chan string, <-chan error) {
+	tokensCh := make(chan string)
+	errCh := make(chan error, 1)
+	go func() {
+		defer close(errCh)
+		defer close(tokensCh)
+		<-ctx.Done()
+		errCh <- ctx.Err()
+	}()
+	return tokensCh, errCh
+}
+
 type broadcastCall struct {
 	threadID string
 	payload  []byte
@@ -248,6 +266,40 @@ func TestWorker_ProcessJob(t *testing.T) {
 			if typ == EventStreamCompleted || typ == EventStreamFailed {
 				t.Fatalf("fenced zombie emitted forbidden terminal event %q", typ)
 			}
+		}
+	})
+
+	t.Run("hung provider exceeding streamTimeout fails cleanly and broadcasts ai_stream_failed", func(t *testing.T) {
+		t.Parallel()
+
+		model := "gpt-5-mini"
+		failCalled := false
+		store := &stubWorkerStore{
+			claimFn: func(_ context.Context, threadID, messageID string) (StreamingMessage, bool, error) {
+				return StreamingMessage{ID: messageID, ThreadID: threadID, Model: &model}, true, nil
+			},
+			historyFn: func(context.Context, string, string) ([]HistoryMessage, error) {
+				return []HistoryMessage{{Role: "user", Content: "hi"}}, nil
+			},
+			failFn: func(_ context.Context, threadID, messageID string) (bool, error) {
+				failCalled = true
+				return true, nil
+			},
+		}
+		spy := &spyBroadcaster{}
+		worker := NewWorker(store, &blockingProvider{model: model}, spy).
+			WithStreamTimeout(40 * time.Millisecond)
+		worker.flushInterval = 5 * time.Millisecond
+
+		if err := worker.ProcessJob(context.Background(), Job{ThreadID: "t-1", MessageID: "m-timeout"}); err != nil {
+			t.Fatalf("ProcessJob() error = %v", err)
+		}
+		if !failCalled {
+			t.Fatal("expected FailStreamingMessage to be called after stream timeout")
+		}
+		last := spy.calls[len(spy.calls)-1]
+		if got := eventTypeOf(t, last.payload); got != EventStreamFailed {
+			t.Fatalf("last event = %q, want %q", got, EventStreamFailed)
 		}
 	})
 }

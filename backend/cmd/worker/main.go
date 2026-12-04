@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/anudeep22003/multiplayer-ai/internal"
@@ -28,6 +30,23 @@ const defaultMockTokenInterval = 20 * time.Millisecond
 type config struct {
 	internal.DBConfig
 	internal.WSPushConfig
+	internal.AIWorkerConfig
+}
+
+func buildProvider(cfg internal.AIWorkerConfig) (ai.Provider, error) {
+	switch strings.ToLower(strings.TrimSpace(cfg.AIProvider)) {
+	case "openai":
+		return ai.NewOpenAIProvider(ai.OpenAIConfig{
+			APIKey:          cfg.OpenAIAPIKey,
+			Model:           cfg.AIModel,
+			BaseURL:         cfg.OpenAIBaseURL,
+			MaxOutputTokens: cfg.AIMaxOutputTokens,
+		})
+	case "mock":
+		return ai.NewMockProvider(defaultMockTokenInterval), nil
+	default:
+		return nil, fmt.Errorf("unsupported AI_PROVIDER %q (expected openai or mock)", cfg.AIProvider)
+	}
 }
 
 // JobProcessor is the narrow worker interface consumed by the SQS Lambda handler.
@@ -87,8 +106,11 @@ func main() {
 	connStore := ws.NewDynamoStore(cfg.ConnectionsTable, ddbClient)
 	broadcaster := ws.NewAPIGWBroadcaster(connStore, apigwClient)
 	store := ai.NewPostgresStore(pool, db.New(pool))
-	provider := ai.NewMockProvider(defaultMockTokenInterval)
-	worker := ai.NewWorker(store, provider, broadcaster)
+	provider, err := buildProvider(cfg.AIWorkerConfig)
+	if err != nil {
+		log.Fatalf("initialize ai provider: %v", err)
+	}
+	worker := ai.NewWorker(store, provider, broadcaster).WithStreamTimeout(cfg.AIStreamTimeout)
 
 	lambda.Start(newHandler(worker))
 }
