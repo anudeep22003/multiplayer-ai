@@ -99,4 +99,54 @@ func TestLoadConfig(t *testing.T) {
 			t.Errorf("unexpected composite config: %+v", cfg)
 		}
 	})
+
+	t.Run("AIModelConfig and AIWorkerConfig load defaults and overrides", func(t *testing.T) {
+		t.Setenv("AI_MODEL", "")
+		t.Setenv("AI_PROVIDER", "")
+		t.Setenv("OPENAI_API_KEY", "")
+		t.Setenv("OPENAI_BASE_URL", "")
+		t.Setenv("AI_MAX_OUTPUT_TOKENS", "")
+		t.Setenv("AI_STREAM_TIMEOUT", "")
+
+		modelCfg, err := LoadConfig[AIModelConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[AIModelConfig]() unexpected error: %v", err)
+		}
+		if modelCfg.AIModel != "gpt-5-mini" {
+			t.Errorf("AIModel = %q, want %q", modelCfg.AIModel, "gpt-5-mini")
+		}
+
+		workerCfg, err := LoadConfig[AIWorkerConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[AIWorkerConfig]() unexpected error: %v", err)
+		}
+		if workerCfg.AIModel != "gpt-5-mini" ||
+			workerCfg.AIProvider != "openai" ||
+			workerCfg.OpenAIAPIKey != "" ||
+			workerCfg.OpenAIBaseURL != "" ||
+			workerCfg.AIMaxOutputTokens != 2048 ||
+			workerCfg.AIStreamTimeout != 90*time.Second {
+			t.Errorf("unexpected default AIWorkerConfig: %+v", workerCfg)
+		}
+
+		t.Setenv("AI_MODEL", "gpt-5")
+		t.Setenv("AI_PROVIDER", "mock")
+		t.Setenv("OPENAI_API_KEY", "sk-test")
+		t.Setenv("OPENAI_BASE_URL", "https://proxy.example.com/v1")
+		t.Setenv("AI_MAX_OUTPUT_TOKENS", "4096")
+		t.Setenv("AI_STREAM_TIMEOUT", "45s")
+
+		overrideCfg, err := LoadConfig[AIWorkerConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[AIWorkerConfig]() override error: %v", err)
+		}
+		if overrideCfg.AIModel != "gpt-5" ||
+			overrideCfg.AIProvider != "mock" ||
+			overrideCfg.OpenAIAPIKey != "sk-test" ||
+			overrideCfg.OpenAIBaseURL != "https://proxy.example.com/v1" ||
+			overrideCfg.AIMaxOutputTokens != 4096 ||
+			overrideCfg.AIStreamTimeout != 45*time.Second {
+			t.Errorf("unexpected overridden AIWorkerConfig: %+v", overrideCfg)
+		}
+	})
 }

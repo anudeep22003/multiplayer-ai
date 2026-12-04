@@ -35,6 +35,21 @@ type WSPushConfig struct {
 	WSManagementEndpoint string `env:"WS_MANAGEMENT_ENDPOINT,notEmpty"`
 }
 
+// AIModelConfig holds the canonical AI model name shared by binaries that create or run AI jobs.
+type AIModelConfig struct {
+	AIModel string `env:"AI_MODEL" envDefault:"gpt-5-mini"`
+}
+
+// AIWorkerConfig holds LLM provider selection, credentials, and generation guardrails for cmd/worker.
+type AIWorkerConfig struct {
+	AIModelConfig
+	AIProvider        string        `env:"AI_PROVIDER" envDefault:"openai"`
+	OpenAIAPIKey      string        `env:"OPENAI_API_KEY"`
+	OpenAIBaseURL     string        `env:"OPENAI_BASE_URL"`
+	AIMaxOutputTokens int64         `env:"AI_MAX_OUTPUT_TOKENS" envDefault:"2048"`
+	AIStreamTimeout   time.Duration `env:"AI_STREAM_TIMEOUT" envDefault:"90s"`
+}
+
 // LoadConfig parses environment variables into a binary-specific config struct T,
 // applying envDefault values and enforcing notEmpty tags only for fields in T.
 func LoadConfig[T any]() (T, error) {
