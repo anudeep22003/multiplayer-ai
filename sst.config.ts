@@ -17,6 +17,8 @@ export default $config({
   async run() {
 
     const databaseUrl = new sst.Secret("DatabaseUrl");
+    const openaiApiKey = new sst.Secret("OpenaiApiKey");
+    const aiModel = "gpt-5-mini";
 
     // Ephemeral Websocker Connection Registry
     const connectionsTable = new sst.aws.Dynamo("wsConnections", {
@@ -88,6 +90,11 @@ export default $config({
           DATABASE_URL: databaseUrl.value,
           CONNECTIONS_TABLE: connectionsTable.name,
           WS_MANAGEMENT_ENDPOINT: wsApi.managementEndpoint,
+          AI_PROVIDER: "openai",
+          AI_MODEL: aiModel,
+          OPENAI_API_KEY: openaiApiKey.value,
+          AI_MAX_OUTPUT_TOKENS: "2048",
+          AI_STREAM_TIMEOUT: "90s",
           DB_MIN_CONNS: "0",
           DB_MAX_CONNS: "4",
         },
@@ -117,6 +124,7 @@ export default $config({
         CONNECTIONS_TABLE: connectionsTable.name,
         WS_MANAGEMENT_ENDPOINT: wsApi.managementEndpoint,
         AI_QUEUE_URL: aiJobsQueue.url,
+        AI_MODEL: aiModel,
         DB_MIN_CONNS: "0",
         DB_MAX_CONNS: "4",
       },
