@@ -25,7 +25,7 @@ func (s stubUserStore) UpsertUser(ctx context.Context, username string) (db.Upse
 }
 
 func TestLogin(t *testing.T) {
-	t.Run("trims username and returns upserted user", func(t *testing.T) {
+	t.Run("trims and lowercases username and returns upserted user", func(t *testing.T) {
 		var gotUsername string
 		store := stubUserStore{
 			fn: func(_ context.Context, username string) (db.UpsertUserRow, error) {
@@ -35,7 +35,7 @@ func TestLogin(t *testing.T) {
 		}
 
 		rec := httptest.NewRecorder()
-		NewMux(store).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"  alice  "}`)))
+		NewMux(store).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"  AlIcE  "}`)))
 
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
@@ -125,9 +125,17 @@ func TestLoginIntegration(t *testing.T) {
 
 	mux := NewMux(db.New(tx))
 	var firstID string
-	for _, wantNew := range []bool{true, false} {
+	inputs := []struct {
+		raw     string
+		wantNew bool
+	}{
+		{raw: `{"username":"  alice "}`, wantNew: true},
+		{raw: `{"username":"  AlIcE "}`, wantNew: false},
+	}
+	for _, tc := range inputs {
+		wantNew := tc.wantNew
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"  alice "}`)))
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(tc.raw)))
 		var got struct {
 			UserID   string
 			Username string

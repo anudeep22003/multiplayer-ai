@@ -44,7 +44,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	username := strings.TrimSpace(input.Username)
+	username := strings.ToLower(strings.TrimSpace(input.Username))
 	if username == "" {
 		http.Error(w, "username cannot be empty", http.StatusBadRequest)
 		return
