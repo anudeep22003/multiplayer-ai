@@ -77,7 +77,7 @@ func TestLogin(t *testing.T) {
 
 func TestInvalidLogin(t *testing.T) {
 	mux := NewMux(nil)
-	for _, body := range []string{`{}`, `{"username":"  "}`, `{"username":1}`, `{"username":"valid"} {}`} {
+	for _, body := range []string{`{}`, `{"username":"  "}`, `{"username":"alice smith"}`, `{"username":"alice\tsmith"}`, `{"username":1}`, `{"username":"valid"} {}`} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body)))
 		if rec.Code != http.StatusBadRequest {

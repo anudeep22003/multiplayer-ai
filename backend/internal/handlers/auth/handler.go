@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"unicode"
 
 	"github.com/anudeep22003/multiplayer-ai/internal/db"
 )
@@ -47,6 +48,10 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	username := strings.ToLower(strings.TrimSpace(input.Username))
 	if username == "" {
 		http.Error(w, "username cannot be empty", http.StatusBadRequest)
+		return
+	}
+	if strings.ContainsFunc(username, unicode.IsSpace) {
+		http.Error(w, "username cannot contain spaces", http.StatusBadRequest)
 		return
 	}
 
