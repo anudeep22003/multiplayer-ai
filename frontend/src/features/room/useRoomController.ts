@@ -23,6 +23,7 @@ import type {
   ThreadSocketGateway,
 } from "./contracts";
 import {
+  selectHasUnansweredUserMessage,
   selectIsAIGenerating,
   selectMessageViewModels,
   selectRoomFeedState,
@@ -94,11 +95,12 @@ export function useRoomController(
   const triggerAIState = selectTriggerAIState(triggerAIMutation);
   const messages = selectMessageViewModels(rawMessages, currentUserId);
   const isAIGenerating = selectIsAIGenerating(rawMessages, triggerAIState);
+  const hasUnansweredUserMessage = selectHasUnansweredUserMessage(rawMessages);
   const isEmpty = feedState.status === "ready" && messages.length === 0;
   const canSendMessage =
     feedState.status === "ready" && sendState.status !== "sending";
   const canTriggerAI =
-    feedState.status === "ready" && !isEmpty && !isAIGenerating;
+    feedState.status === "ready" && hasUnansweredUserMessage && !isAIGenerating;
 
   // Gate WebSocket $connect on `feedState.status === "ready"` so 403/400 routes
   // never trigger unnecessary WsHandler Lambda invocations.

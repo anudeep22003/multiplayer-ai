@@ -68,6 +68,7 @@ function RoomView({
           triggerAIState={room.triggerAIState}
           canTriggerAI={room.canTriggerAI}
           isAIGenerating={room.isAIGenerating}
+          isEmpty={room.isEmpty}
           onTriggerAI={room.triggerAI}
         />
       )}

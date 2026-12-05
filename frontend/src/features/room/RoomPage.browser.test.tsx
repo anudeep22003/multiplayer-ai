@@ -589,7 +589,8 @@ describe("Thread Room (browser)", () => {
       .element(screen.getByText("Live answer complete."))
       .toBeVisible();
 
-    // Completion finalizes the row, re-enables Ask AI, and bumps Lobby sidebar order.
+    // Completion finalizes the row, bumps Lobby sidebar order, and keeps Ask AI disabled
+    // with a follow-up hint until another user message arrives.
     fakeSocket.emitEvent({
       type: "ai_stream_completed",
       threadId: "t-1",
@@ -604,13 +605,34 @@ describe("Thread Room (browser)", () => {
 
     await expect
       .element(screen.getByRole("button", { name: "Ask AI" }))
-      .toBeEnabled();
+      .toBeDisabled();
+    await expect
+      .element(screen.getByText("Send a message to ask AI again."))
+      .toBeVisible();
 
     const sidebarItems = screen
       .getByRole("navigation", { name: "Your threads" })
       .getByRole("button")
       .elements();
     expect(sidebarItems[0]?.textContent).toContain("AI Active Thread");
+
+    // Sending or receiving a new human message hides the hint and re-enables Ask AI.
+    fakeSocket.emitEvent({
+      type: "user_message_created",
+      threadId: "t-1",
+      message: makeMessage({
+        id: "m-follow-up",
+        content: "Follow-up prompt",
+        createdAt: "2026-12-01T12:01:00Z",
+      }),
+    });
+
+    await expect
+      .element(screen.getByText("Send a message to ask AI again."))
+      .not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("button", { name: "Ask AI" }))
+      .toBeEnabled();
   });
 
   it("renders live AI stream on viewer tab, handles ai_stream_failed, and displays 409 conflicts", async () => {
@@ -716,7 +738,8 @@ describe("Thread Room (browser)", () => {
       .element(screen.getByRole("button", { name: "AI is responding…" }))
       .toBeDisabled();
 
-    // Complete stream, trigger another 409, and verify direct ai_stream_completed clears it too.
+    // Complete stream, post a follow-up human message to re-enable Ask AI, trigger another
+    // 409, and verify direct ai_stream_completed clears it too.
     fakeSocket.emitEvent({
       type: "ai_stream_completed",
       threadId: "t-1",
@@ -732,6 +755,20 @@ describe("Thread Room (browser)", () => {
         createdAt: "2026-12-01T10:05:05Z",
       }),
     });
+
+    fakeSocket.emitEvent({
+      type: "user_message_created",
+      threadId: "t-1",
+      message: makeMessage({
+        id: "m-2",
+        content: "Follow up",
+        createdAt: "2026-12-01T10:05:30Z",
+      }),
+    });
+
+    await expect
+      .element(screen.getByRole("button", { name: "Ask AI" }))
+      .toBeEnabled();
 
     await screen.getByRole("button", { name: "Ask AI" }).click();
     await expect

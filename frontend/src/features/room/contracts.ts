@@ -172,6 +172,7 @@ export interface RoomSelectors {
     messages: ReadonlyArray<Message>,
     triggerState: TriggerAIState,
   ): boolean;
+  selectHasUnansweredUserMessage(messages: ReadonlyArray<Message>): boolean;
 }
 
 export interface RoomController {

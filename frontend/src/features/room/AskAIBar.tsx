@@ -10,6 +10,7 @@ export interface AskAIBarProps {
   readonly triggerAIState: TriggerAIState;
   readonly canTriggerAI: boolean;
   readonly isAIGenerating: boolean;
+  readonly isEmpty: boolean;
   readonly onTriggerAI: () => Promise<void>;
 }
 
@@ -17,8 +18,15 @@ export function AskAIBar({
   triggerAIState,
   canTriggerAI,
   isAIGenerating,
+  isEmpty,
   onTriggerAI,
 }: AskAIBarProps) {
+  const showFollowUpHint =
+    !canTriggerAI &&
+    !isAIGenerating &&
+    !isEmpty &&
+    triggerAIState.status !== "failed";
+
   return (
     <div className="border-t bg-card/50 px-3 py-2">
       <div className="mx-auto flex max-w-3xl flex-col items-center gap-1">
@@ -36,6 +44,12 @@ export function AskAIBar({
         {triggerAIState.status === "failed" && (
           <p role="alert" className="text-center text-xs text-destructive">
             {triggerAIState.message}
+          </p>
+        )}
+
+        {showFollowUpHint && (
+          <p className="text-center text-xs text-muted-foreground">
+            Send a message to ask AI again.
           </p>
         )}
       </div>

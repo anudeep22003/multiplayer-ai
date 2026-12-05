@@ -27,6 +27,8 @@ function formatRoomError(error: unknown, fallback: string): string {
         return "You do not have access to this thread.";
       case "conflict":
         return "AI is already responding in this thread.";
+      case "invalid_input":
+        return "Send a message before asking AI.";
       case "invalid_response":
         return error.message;
       default:
@@ -144,6 +146,25 @@ export function selectIsAIGenerating(
   );
 }
 
+/**
+ * Returns true only when the latest non-failed message in chronological order
+ * is a human user message (blocking empty or already-answered threads while still
+ * allowing retries right after a failed AI attempt).
+ */
+export function selectHasUnansweredUserMessage(
+  messages: ReadonlyArray<Message>,
+): boolean {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (!message || message.status === "failed") {
+      continue;
+    }
+    return message.role === "user";
+  }
+
+  return false;
+}
+
 // Compile-time guard: fails `tsc` if any selector drifts from `RoomSelectors` in contracts.ts.
 const _contractCheck: RoomSelectors = {
   selectMessageViewModels,
@@ -151,5 +172,6 @@ const _contractCheck: RoomSelectors = {
   selectSendMessageState,
   selectTriggerAIState,
   selectIsAIGenerating,
+  selectHasUnansweredUserMessage,
 };
 void _contractCheck;

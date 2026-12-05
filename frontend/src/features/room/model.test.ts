@@ -3,6 +3,7 @@ import { ApiError } from "@/api/client";
 import type { AsyncRequestStatus } from "@/domain/thread";
 import type { Message } from "./contracts";
 import {
+  selectHasUnansweredUserMessage,
   selectIsAIGenerating,
   selectMessageViewModels,
   selectRoomFeedState,
@@ -126,7 +127,7 @@ describe("room model selectors", () => {
     expect(selectSendMessageState(IDLE_STATUS)).toEqual({ status: "idle" });
   });
 
-  it("selectTriggerAIState maps triggering, 409 conflict, generic errors, and idle", () => {
+  it("selectTriggerAIState maps triggering, 409 conflict, 400 invalid_input, generic errors, and idle", () => {
     expect(
       selectTriggerAIState({ isPending: true, isError: false, error: null }),
     ).toEqual({ status: "triggering" });
@@ -140,6 +141,17 @@ describe("room model selectors", () => {
     ).toEqual({
       status: "failed",
       message: "AI is already responding in this thread.",
+    });
+
+    expect(
+      selectTriggerAIState({
+        isPending: false,
+        isError: true,
+        error: new ApiError("invalid_input", "no prompt", 400),
+      }),
+    ).toEqual({
+      status: "failed",
+      message: "Send a message before asking AI.",
     });
 
     expect(
@@ -186,6 +198,61 @@ describe("room model selectors", () => {
         ],
         { status: "idle" },
       ),
+    ).toBe(false);
+  });
+
+  it("selectHasUnansweredUserMessage requires the latest non-failed message to be from a user", () => {
+    expect(selectHasUnansweredUserMessage([])).toBe(false);
+    expect(selectHasUnansweredUserMessage([makeMessage({ id: "u-1" })])).toBe(
+      true,
+    );
+    expect(
+      selectHasUnansweredUserMessage([
+        makeMessage({ id: "u-1" }),
+        makeMessage({
+          id: "ai-1",
+          role: "assistant",
+          senderId: null,
+          senderUsername: null,
+          status: "complete",
+        }),
+      ]),
+    ).toBe(false);
+    expect(
+      selectHasUnansweredUserMessage([
+        makeMessage({ id: "u-1" }),
+        makeMessage({
+          id: "ai-1",
+          role: "assistant",
+          senderId: null,
+          senderUsername: null,
+          status: "streaming",
+        }),
+      ]),
+    ).toBe(false);
+    // Failed AI attempts must not lock out retry.
+    expect(
+      selectHasUnansweredUserMessage([
+        makeMessage({ id: "u-1" }),
+        makeMessage({
+          id: "ai-1",
+          role: "assistant",
+          senderId: null,
+          senderUsername: null,
+          status: "failed",
+        }),
+      ]),
+    ).toBe(true);
+    expect(
+      selectHasUnansweredUserMessage([
+        makeMessage({
+          id: "ai-1",
+          role: "assistant",
+          senderId: null,
+          senderUsername: null,
+          status: "failed",
+        }),
+      ]),
     ).toBe(false);
   });
 });
