@@ -20,6 +20,8 @@ var (
 	ErrInvalidInput = errors.New("invalid input")
 	// ErrAIBusy indicates another AI generation turn holds an active thread lock.
 	ErrAIBusy = errors.New("ai generation already in progress")
+	// ErrAINeedsUserMessage indicates the thread has no unanswered user message for the AI to respond to.
+	ErrAINeedsUserMessage = errors.New("send a message before asking ai")
 )
 
 const (

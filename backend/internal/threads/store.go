@@ -217,6 +217,19 @@ func (s *PostgresStore) AcquireAILockAndCreateMessage(ctx context.Context, threa
 		}
 	}
 
+	// Checked after lock acquisition and stale cleanup so concurrent triggers serialize
+	// on the thread lock row and failed AI rows never block a user retry.
+	latestRole, err := qtx.GetLatestNonFailedMessageRole(ctx, threadID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Message{}, ErrAINeedsUserMessage
+		}
+		return Message{}, fmt.Errorf("get latest non-failed message role: %w", err)
+	}
+	if latestRole != RoleUser {
+		return Message{}, ErrAINeedsUserMessage
+	}
+
 	var modelPtr *string
 	if model != "" {
 		modelPtr = &model

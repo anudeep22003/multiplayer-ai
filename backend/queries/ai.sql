@@ -10,6 +10,14 @@ UPDATE threads
 SET ai_lock_message_id = $2
 WHERE id = $1;
 
+-- name: GetLatestNonFailedMessageRole :one
+SELECT role
+FROM messages
+WHERE thread_id = $1
+  AND status <> 'failed'
+ORDER BY created_at DESC, id DESC
+LIMIT 1;
+
 -- name: CreatePendingAssistantMessage :one
 INSERT INTO messages (thread_id, role, sender_id, model, status, seq, content)
 VALUES ($1, 'assistant', NULL, $2, 'streaming', 0, '')

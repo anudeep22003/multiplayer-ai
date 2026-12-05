@@ -387,6 +387,25 @@ func TestServiceTriggerAI(t *testing.T) {
 		}
 	})
 
+	t.Run("returns ErrAINeedsUserMessage without enqueueing when store rejects turn", func(t *testing.T) {
+		enq := &spyEnqueuer{}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			acquireAILockFn: func(context.Context, string, string, time.Duration) (Message, error) {
+				return Message{}, ErrAINeedsUserMessage
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster(), enq)
+		if _, err := svc.TriggerAI(context.Background(), "t-1", "u-1"); !errors.Is(err, ErrAINeedsUserMessage) {
+			t.Fatalf("error = %v, want %v", err, ErrAINeedsUserMessage)
+		}
+		if len(enq.jobs) != 0 {
+			t.Fatalf("expected no enqueued jobs when user prompt is missing")
+		}
+	})
+
 	t.Run("acquires lock, creates pending message, and enqueues job", func(t *testing.T) {
 		enq := &spyEnqueuer{}
 		var gotModel string

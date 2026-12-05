@@ -90,6 +90,8 @@ func (h *handler) triggerAI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 		case errors.Is(err, threadssvc.ErrAIBusy):
 			http.Error(w, "ai generation already in progress", http.StatusConflict)
+		case errors.Is(err, threadssvc.ErrAINeedsUserMessage):
+			http.Error(w, "send a message before asking ai", http.StatusBadRequest)
 		default:
 			http.Error(w, "failed to trigger ai", http.StatusInternalServerError)
 		}

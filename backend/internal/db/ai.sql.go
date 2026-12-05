@@ -146,6 +146,22 @@ func (q *Queries) GetActiveStreamingMessage(ctx context.Context, arg GetActiveSt
 	return i, err
 }
 
+const getLatestNonFailedMessageRole = `-- name: GetLatestNonFailedMessageRole :one
+SELECT role
+FROM messages
+WHERE thread_id = $1
+  AND status <> 'failed'
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+func (q *Queries) GetLatestNonFailedMessageRole(ctx context.Context, threadID string) (string, error) {
+	row := q.db.QueryRow(ctx, getLatestNonFailedMessageRole, threadID)
+	var role string
+	err := row.Scan(&role)
+	return role, err
+}
+
 const listMessageHistory = `-- name: ListMessageHistory :many
 SELECT m.role, u.username AS sender_username, m.content
 FROM messages m

@@ -931,6 +931,20 @@ func TestTriggerAI(t *testing.T) {
 		}
 	})
 
+	t.Run("returns 400 Bad Request when thread has no unanswered user message", func(t *testing.T) {
+		svc := &stubService{
+			triggerAIFn: func(context.Context, string, string) (threadssvc.Message, error) {
+				return threadssvc.Message{}, threadssvc.ErrAINeedsUserMessage
+			},
+		}
+		req := withUser(httptest.NewRequest(http.MethodPost, "/"+threadID+"/ai", nil), userID)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+		}
+	})
+
 	t.Run("returns 403 for non-participant", func(t *testing.T) {
 		svc := &stubService{
 			triggerAIFn: func(context.Context, string, string) (threadssvc.Message, error) {
@@ -1018,6 +1032,20 @@ func TestTriggerAIIntegration(t *testing.T) {
 		Handler: handlers.Chain(handlers.DevUserMiddleware, handlers.RequireUser)(NewMux(svc)),
 	})
 
+	// Triggering on an empty thread returns 400 Bad Request.
+	reqEmpty := httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/ai", nil)
+	reqEmpty.Header.Set("X-Dev-User-Id", alice.ID)
+	recEmpty := httptest.NewRecorder()
+	mux.ServeHTTP(recEmpty, reqEmpty)
+	if recEmpty.Code != http.StatusBadRequest {
+		t.Fatalf("empty thread trigger status = %d, want %d", recEmpty.Code, http.StatusBadRequest)
+	}
+
+	// Post a user message so the thread is eligible for AI generation.
+	if _, err := svc.CreateMessage(t.Context(), thread.ID, alice.ID, "Hello AI"); err != nil {
+		t.Fatal(err)
+	}
+
 	// First trigger succeeds with 202.
 	req1 := httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/ai", nil)
 	req1.Header.Set("X-Dev-User-Id", alice.ID)
@@ -1059,5 +1087,31 @@ func TestTriggerAIIntegration(t *testing.T) {
 	}
 	if m1Status != threadssvc.MessageStatusFailed {
 		t.Fatalf("stale message status = %q, want %q", m1Status, threadssvc.MessageStatusFailed)
+	}
+
+	// Once the latest assistant message completes, triggering again returns 400 until a user posts.
+	var reclaimedID string
+	var got3 struct {
+		Message threadssvc.Message `json:"message"`
+	}
+	if err := json.Unmarshal(rec3.Body.Bytes(), &got3); err != nil {
+		t.Fatal(err)
+	}
+	reclaimedID = got3.Message.ID
+	if _, err := pool.Exec(t.Context(),
+		"UPDATE messages SET status = 'complete', content = 'Done' WHERE id = $1", reclaimedID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(),
+		"UPDATE threads SET ai_status = 'idle', ai_locked_at = NULL, ai_lock_message_id = NULL WHERE id = $1", thread.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	reqCompleted := httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/ai", nil)
+	reqCompleted.Header.Set("X-Dev-User-Id", alice.ID)
+	recCompleted := httptest.NewRecorder()
+	mux.ServeHTTP(recCompleted, reqCompleted)
+	if recCompleted.Code != http.StatusBadRequest {
+		t.Fatalf("trigger after completed assistant message = %d, want %d", recCompleted.Code, http.StatusBadRequest)
 	}
 }
