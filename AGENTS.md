@@ -19,3 +19,4 @@
 
 ## Project-Specific Rules
 <!-- Add stack conventions, commands, or footguns below as the repo grows -->
+- use ai-docs/ as a scratchpad or to write artifacts for the user to see. This is gitignored on purpose, do not force add. 

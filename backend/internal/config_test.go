@@ -5,22 +5,22 @@ import (
 	"time"
 )
 
-func TestLoad(t *testing.T) {
-	t.Run("missing DATABASE_URL returns error", func(t *testing.T) {
+func TestLoadConfig(t *testing.T) {
+	t.Run("DBConfig missing DATABASE_URL returns error", func(t *testing.T) {
 		t.Setenv("DATABASE_URL", "")
 
-		if _, err := Load(); err == nil {
+		if _, err := LoadConfig[DBConfig](); err == nil {
 			t.Fatal("expected error when DATABASE_URL is empty, got nil")
 		}
 	})
 
-	t.Run("loads required DATABASE_URL and pool defaults", func(t *testing.T) {
+	t.Run("DBConfig loads required DATABASE_URL and pool defaults", func(t *testing.T) {
 		wantDSN := "postgres://multiplayer_ai:multiplayer_ai@localhost:5432/multiplayer_ai?sslmode=disable"
 		t.Setenv("DATABASE_URL", wantDSN)
 
-		cfg, err := Load()
+		cfg, err := LoadConfig[DBConfig]()
 		if err != nil {
-			t.Fatalf("Load() unexpected error: %v", err)
+			t.Fatalf("LoadConfig[DBConfig]() unexpected error: %v", err)
 		}
 
 		if cfg.DatabaseURL != wantDSN {
@@ -40,6 +40,113 @@ func TestLoad(t *testing.T) {
 		}
 		if cfg.DBConnectTimeout != 5*time.Second {
 			t.Errorf("DBConnectTimeout = %v, want 5s", cfg.DBConnectTimeout)
+		}
+	})
+
+	t.Run("ServerConfig loads defaults without requiring DATABASE_URL or AWS env vars", func(t *testing.T) {
+		t.Setenv("DATABASE_URL", "")
+		t.Setenv("CONNECTIONS_TABLE", "")
+		t.Setenv("WS_MANAGEMENT_ENDPOINT", "")
+
+		cfg, err := LoadConfig[ServerConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[ServerConfig]() unexpected error: %v", err)
+		}
+		if cfg.Host != "0.0.0.0" || cfg.Port != 8080 {
+			t.Errorf("Host:Port = %s:%d, want 0.0.0.0:8080", cfg.Host, cfg.Port)
+		}
+		if cfg.ReadTimeout != 10*time.Second || cfg.WriteTimeout != 10*time.Second || cfg.IdleTimeout != 60*time.Second {
+			t.Errorf("timeouts = (%v, %v, %v), want (10s, 10s, 60s)", cfg.ReadTimeout, cfg.WriteTimeout, cfg.IdleTimeout)
+		}
+	})
+
+	t.Run("WSPushConfig requires both CONNECTIONS_TABLE and WS_MANAGEMENT_ENDPOINT", func(t *testing.T) {
+		t.Setenv("CONNECTIONS_TABLE", "multiplayer-ai-dev-wsConnections")
+		t.Setenv("WS_MANAGEMENT_ENDPOINT", "")
+
+		if _, err := LoadConfig[WSPushConfig](); err == nil {
+			t.Fatal("expected error when WS_MANAGEMENT_ENDPOINT is empty, got nil")
+		}
+
+		t.Setenv("WS_MANAGEMENT_ENDPOINT", "https://abc123.execute-api.us-east-2.amazonaws.com/$default")
+		cfg, err := LoadConfig[WSPushConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[WSPushConfig]() unexpected error: %v", err)
+		}
+		if cfg.ConnectionsTable != "multiplayer-ai-dev-wsConnections" {
+			t.Errorf("ConnectionsTable = %q, want %q", cfg.ConnectionsTable, "multiplayer-ai-dev-wsConnections")
+		}
+		if cfg.WSManagementEndpoint != "https://abc123.execute-api.us-east-2.amazonaws.com/$default" {
+			t.Errorf("WSManagementEndpoint = %q, want %q", cfg.WSManagementEndpoint, "https://abc123.execute-api.us-east-2.amazonaws.com/$default")
+		}
+	})
+
+	t.Run("composite binary config parses embedded structs together", func(t *testing.T) {
+		type apiConfig struct {
+			DBConfig
+			WSPushConfig
+		}
+		wantDSN := "postgres://multiplayer_ai:multiplayer_ai@localhost:5432/multiplayer_ai?sslmode=disable"
+		t.Setenv("DATABASE_URL", wantDSN)
+		t.Setenv("CONNECTIONS_TABLE", "tbl")
+		t.Setenv("WS_MANAGEMENT_ENDPOINT", "https://ws.example.com/$default")
+
+		cfg, err := LoadConfig[apiConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[apiConfig]() unexpected error: %v", err)
+		}
+		if cfg.DatabaseURL != wantDSN || cfg.ConnectionsTable != "tbl" {
+			t.Errorf("unexpected composite config: %+v", cfg)
+		}
+	})
+
+	t.Run("AIModelConfig and AIWorkerConfig load defaults and overrides", func(t *testing.T) {
+		t.Setenv("AI_MODEL", "")
+		t.Setenv("AI_PROVIDER", "")
+		t.Setenv("OPENAI_API_KEY", "")
+		t.Setenv("OPENAI_BASE_URL", "")
+		t.Setenv("AI_MAX_OUTPUT_TOKENS", "")
+		t.Setenv("AI_STREAM_TIMEOUT", "")
+
+		modelCfg, err := LoadConfig[AIModelConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[AIModelConfig]() unexpected error: %v", err)
+		}
+		if modelCfg.AIModel != "gpt-5-mini" {
+			t.Errorf("AIModel = %q, want %q", modelCfg.AIModel, "gpt-5-mini")
+		}
+
+		workerCfg, err := LoadConfig[AIWorkerConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[AIWorkerConfig]() unexpected error: %v", err)
+		}
+		if workerCfg.AIModel != "gpt-5-mini" ||
+			workerCfg.AIProvider != "openai" ||
+			workerCfg.OpenAIAPIKey != "" ||
+			workerCfg.OpenAIBaseURL != "" ||
+			workerCfg.AIMaxOutputTokens != 2048 ||
+			workerCfg.AIStreamTimeout != 90*time.Second {
+			t.Errorf("unexpected default AIWorkerConfig: %+v", workerCfg)
+		}
+
+		t.Setenv("AI_MODEL", "gpt-5")
+		t.Setenv("AI_PROVIDER", "mock")
+		t.Setenv("OPENAI_API_KEY", "sk-test")
+		t.Setenv("OPENAI_BASE_URL", "https://proxy.example.com/v1")
+		t.Setenv("AI_MAX_OUTPUT_TOKENS", "4096")
+		t.Setenv("AI_STREAM_TIMEOUT", "45s")
+
+		overrideCfg, err := LoadConfig[AIWorkerConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[AIWorkerConfig]() override error: %v", err)
+		}
+		if overrideCfg.AIModel != "gpt-5" ||
+			overrideCfg.AIProvider != "mock" ||
+			overrideCfg.OpenAIAPIKey != "sk-test" ||
+			overrideCfg.OpenAIBaseURL != "https://proxy.example.com/v1" ||
+			overrideCfg.AIMaxOutputTokens != 4096 ||
+			overrideCfg.AIStreamTimeout != 45*time.Second {
+			t.Errorf("unexpected overridden AIWorkerConfig: %+v", overrideCfg)
 		}
 	})
 }

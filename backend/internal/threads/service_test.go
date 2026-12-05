@@ -1,0 +1,501 @@
+package threads
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/anudeep22003/multiplayer-ai/internal/ai"
+	"github.com/anudeep22003/multiplayer-ai/internal/db"
+	"github.com/anudeep22003/multiplayer-ai/internal/ws"
+)
+
+func strPtr(s string) *string { return &s }
+
+type spyBroadcaster struct {
+	calls []struct {
+		threadID string
+		payload  []byte
+	}
+	err error
+}
+
+func (b *spyBroadcaster) BroadcastToThread(_ context.Context, threadID string, payload []byte) error {
+	b.calls = append(b.calls, struct {
+		threadID string
+		payload  []byte
+	}{threadID: threadID, payload: append([]byte(nil), payload...)})
+	return b.err
+}
+
+type stubStore struct {
+	createThreadFn      func(ctx context.Context, title, inviteToken, userID string) (db.Thread, error)
+	listUserThreadsFn   func(ctx context.Context, userID string) ([]db.Thread, error)
+	joinThreadByTokenFn func(ctx context.Context, inviteToken, userID string) (db.Thread, error)
+	isParticipantFn     func(ctx context.Context, threadID, userID string) (bool, error)
+	listMessagesFn      func(ctx context.Context, threadID string) ([]Message, error)
+	createMessageFn     func(ctx context.Context, threadID, senderID, content string) (Message, error)
+	acquireAILockFn     func(ctx context.Context, threadID, model string, staleAfter time.Duration) (Message, error)
+	releaseAILockFn     func(ctx context.Context, threadID, messageID string) error
+}
+
+func (s *stubStore) CreateThreadWithParticipant(ctx context.Context, title, inviteToken, userID string) (db.Thread, error) {
+	return s.createThreadFn(ctx, title, inviteToken, userID)
+}
+
+func (s *stubStore) ListUserThreads(ctx context.Context, userID string) ([]db.Thread, error) {
+	return s.listUserThreadsFn(ctx, userID)
+}
+
+func (s *stubStore) JoinThreadByToken(ctx context.Context, inviteToken, userID string) (db.Thread, error) {
+	return s.joinThreadByTokenFn(ctx, inviteToken, userID)
+}
+
+func (s *stubStore) IsParticipant(ctx context.Context, threadID, userID string) (bool, error) {
+	return s.isParticipantFn(ctx, threadID, userID)
+}
+
+func (s *stubStore) ListMessages(ctx context.Context, threadID string) ([]Message, error) {
+	return s.listMessagesFn(ctx, threadID)
+}
+
+func (s *stubStore) CreateMessageAndTouchThread(ctx context.Context, threadID, senderID, content string) (Message, error) {
+	return s.createMessageFn(ctx, threadID, senderID, content)
+}
+
+func (s *stubStore) AcquireAILockAndCreateMessage(ctx context.Context, threadID, model string, staleAfter time.Duration) (Message, error) {
+	return s.acquireAILockFn(ctx, threadID, model, staleAfter)
+}
+
+func (s *stubStore) ReleaseAILockOnFailure(ctx context.Context, threadID, messageID string) error {
+	return s.releaseAILockFn(ctx, threadID, messageID)
+}
+
+type spyEnqueuer struct {
+	jobs []ai.Job
+	err  error
+}
+
+func (e *spyEnqueuer) Enqueue(_ context.Context, job ai.Job) error {
+	e.jobs = append(e.jobs, job)
+	return e.err
+}
+
+func TestServiceCreateThread(t *testing.T) {
+	t.Run("defaults blank title and generates URL-safe invite token", func(t *testing.T) {
+		var gotTitle, gotToken, gotUser string
+		now := time.Now().UTC()
+		store := &stubStore{
+			createThreadFn: func(_ context.Context, title, inviteToken, userID string) (db.Thread, error) {
+				gotTitle, gotToken, gotUser = title, inviteToken, userID
+				return db.Thread{
+					ID:          "thread-1",
+					Title:       title,
+					InviteToken: inviteToken,
+					CreatedBy:   userID,
+					CreatedAt:   now,
+					UpdatedAt:   now,
+				}, nil
+			},
+		}
+
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
+		thread, err := svc.CreateThread(context.Background(), "user-1", "   ")
+		if err != nil {
+			t.Fatalf("CreateThread() error = %v", err)
+		}
+		if gotTitle != defaultThreadTitle || thread.Title != defaultThreadTitle {
+			t.Fatalf("title = %q, want %q", gotTitle, defaultThreadTitle)
+		}
+		if gotUser != "user-1" {
+			t.Fatalf("userID = %q, want %q", gotUser, "user-1")
+		}
+		if len(gotToken) != 22 || strings.ContainsAny(gotToken, "+/=") {
+			t.Fatalf("inviteToken = %q, want 22-char base64url token", gotToken)
+		}
+	})
+
+	t.Run("trims provided title", func(t *testing.T) {
+		var gotTitle string
+		store := &stubStore{
+			createThreadFn: func(_ context.Context, title, inviteToken, userID string) (db.Thread, error) {
+				gotTitle = title
+				return db.Thread{ID: "thread-2", Title: title, InviteToken: inviteToken, CreatedBy: userID}, nil
+			},
+		}
+
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
+		if _, err := svc.CreateThread(context.Background(), "user-1", "  Design Chat  "); err != nil {
+			t.Fatalf("CreateThread() error = %v", err)
+		}
+		if gotTitle != "Design Chat" {
+			t.Fatalf("title = %q, want %q", gotTitle, "Design Chat")
+		}
+	})
+
+	t.Run("propagates store error", func(t *testing.T) {
+		wantErr := errors.New("db down")
+		store := &stubStore{
+			createThreadFn: func(context.Context, string, string, string) (db.Thread, error) {
+				return db.Thread{}, wantErr
+			},
+		}
+
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
+		if _, err := svc.CreateThread(context.Background(), "user-1", "Chat"); !errors.Is(err, wantErr) {
+			t.Fatalf("error = %v, want %v", err, wantErr)
+		}
+	})
+}
+
+func TestServiceListThreads(t *testing.T) {
+	want := []db.Thread{{ID: "t-1", Title: "Alpha"}}
+	store := &stubStore{
+		listUserThreadsFn: func(_ context.Context, userID string) ([]db.Thread, error) {
+			if userID != "user-1" {
+				t.Fatalf("userID = %q, want %q", userID, "user-1")
+			}
+			return want, nil
+		},
+	}
+
+	svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
+	got, err := svc.ListThreads(context.Background(), "user-1")
+	if err != nil {
+		t.Fatalf("ListThreads() error = %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "t-1" {
+		t.Fatalf("got = %+v, want %+v", got, want)
+	}
+}
+
+func TestServiceJoinThread(t *testing.T) {
+	t.Run("rejects blank invite token", func(t *testing.T) {
+		svc := NewService(&stubStore{}, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
+		if _, err := svc.JoinThread(context.Background(), "user-1", "   "); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("error = %v, want %v", err, ErrInvalidInput)
+		}
+	})
+
+	t.Run("trims token and delegates to store", func(t *testing.T) {
+		var gotToken, gotUser string
+		store := &stubStore{
+			joinThreadByTokenFn: func(_ context.Context, token, userID string) (db.Thread, error) {
+				gotToken, gotUser = token, userID
+				return db.Thread{ID: "t-1", InviteToken: token}, nil
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
+		thread, err := svc.JoinThread(context.Background(), "user-2", "  tok-abc  ")
+		if err != nil {
+			t.Fatalf("JoinThread() error = %v", err)
+		}
+		if gotToken != "tok-abc" || gotUser != "user-2" || thread.ID != "t-1" {
+			t.Fatalf("got (%q, %q, %+v)", gotToken, gotUser, thread)
+		}
+	})
+
+	t.Run("propagates ErrNotFound", func(t *testing.T) {
+		store := &stubStore{
+			joinThreadByTokenFn: func(context.Context, string, string) (db.Thread, error) {
+				return db.Thread{}, ErrNotFound
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
+		if _, err := svc.JoinThread(context.Background(), "user-2", "missing"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("error = %v, want %v", err, ErrNotFound)
+		}
+	})
+}
+
+func TestServiceListMessages(t *testing.T) {
+	t.Run("returns ErrForbidden for non-participant", func(t *testing.T) {
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return false, nil
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
+		if _, err := svc.ListMessages(context.Background(), "t-1", "outsider"); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("error = %v, want %v", err, ErrForbidden)
+		}
+	})
+
+	t.Run("returns messages for participant", func(t *testing.T) {
+		want := []Message{{ID: "m-1", ThreadID: "t-1", Role: RoleUser, SenderID: strPtr("u-1"), SenderUsername: strPtr("alice"), Status: MessageStatusComplete, Content: "hi"}}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			listMessagesFn: func(_ context.Context, threadID string) ([]Message, error) {
+				if threadID != "t-1" {
+					t.Fatalf("threadID = %q, want %q", threadID, "t-1")
+				}
+				return want, nil
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
+		got, err := svc.ListMessages(context.Background(), "t-1", "u-1")
+		if err != nil {
+			t.Fatalf("ListMessages() error = %v", err)
+		}
+		if len(got) != 1 || got[0].ID != "m-1" || got[0].SenderUsername == nil || *got[0].SenderUsername != "alice" {
+			t.Fatalf("got = %+v, want %+v", got, want)
+		}
+	})
+}
+
+func TestServiceCreateMessage(t *testing.T) {
+	t.Run("returns ErrForbidden for non-participant", func(t *testing.T) {
+		spy := &spyBroadcaster{}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return false, nil
+			},
+		}
+		svc := NewService(store, spy, ai.NewNoopEnqueuer())
+		if _, err := svc.CreateMessage(context.Background(), "t-1", "outsider", "hello"); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("error = %v, want %v", err, ErrForbidden)
+		}
+		if len(spy.calls) != 0 {
+			t.Fatalf("expected no broadcast on forbidden")
+		}
+	})
+
+	t.Run("returns ErrInvalidInput for blank content", func(t *testing.T) {
+		spy := &spyBroadcaster{}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+		}
+		svc := NewService(store, spy, ai.NewNoopEnqueuer())
+		if _, err := svc.CreateMessage(context.Background(), "t-1", "u-1", "   "); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("error = %v, want %v", err, ErrInvalidInput)
+		}
+		if len(spy.calls) != 0 {
+			t.Fatalf("expected no broadcast on invalid input")
+		}
+	})
+
+	t.Run("persists trimmed message and broadcasts user_message_created frame", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		spy := &spyBroadcaster{}
+		var gotContent string
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			createMessageFn: func(_ context.Context, threadID, senderID, content string) (Message, error) {
+				gotContent = content
+				return Message{
+					ID:             "m-1",
+					ThreadID:       threadID,
+					Role:           RoleUser,
+					SenderID:       strPtr(senderID),
+					SenderUsername: strPtr("alice"),
+					Status:         MessageStatusComplete,
+					Content:        content,
+					CreatedAt:      now,
+				}, nil
+			},
+		}
+
+		svc := NewService(store, spy, ai.NewNoopEnqueuer())
+		msg, err := svc.CreateMessage(context.Background(), "t-1", "u-1", "  hello world  ")
+		if err != nil {
+			t.Fatalf("CreateMessage() error = %v", err)
+		}
+		if gotContent != "hello world" || msg.Content != "hello world" || msg.SenderUsername == nil || *msg.SenderUsername != "alice" {
+			t.Fatalf("unexpected message: %+v", msg)
+		}
+		if len(spy.calls) != 1 || spy.calls[0].threadID != "t-1" {
+			t.Fatalf("unexpected broadcast calls: %+v", spy.calls)
+		}
+
+		var frame struct {
+			Type     string  `json:"type"`
+			ThreadID string  `json:"threadId"`
+			Message  Message `json:"message"`
+		}
+		if err := json.Unmarshal(spy.calls[0].payload, &frame); err != nil {
+			t.Fatalf("unmarshal broadcast payload: %v", err)
+		}
+		if frame.Type != "user_message_created" || frame.ThreadID != "t-1" || frame.Message.ID != "m-1" || frame.Message.SenderUsername == nil || *frame.Message.SenderUsername != "alice" {
+			t.Fatalf("unexpected broadcast frame: %+v", frame)
+		}
+	})
+
+	t.Run("broadcast error does not fail CreateMessage", func(t *testing.T) {
+		spy := &spyBroadcaster{err: errors.New("apigw timeout")}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			createMessageFn: func(_ context.Context, threadID, senderID, content string) (Message, error) {
+				return Message{ID: "m-2", ThreadID: threadID, Role: RoleUser, SenderID: strPtr(senderID), Status: MessageStatusComplete, Content: content}, nil
+			},
+		}
+
+		svc := NewService(store, spy, ai.NewNoopEnqueuer())
+		msg, err := svc.CreateMessage(context.Background(), "t-1", "u-1", "still succeeds")
+		if err != nil {
+			t.Fatalf("CreateMessage() error = %v, want nil", err)
+		}
+		if msg.ID != "m-2" || len(spy.calls) != 1 {
+			t.Fatalf("unexpected result: msg=%+v calls=%d", msg, len(spy.calls))
+		}
+	})
+}
+
+func TestServiceTriggerAI(t *testing.T) {
+	t.Run("returns ErrForbidden for non-participant", func(t *testing.T) {
+		enq := &spyEnqueuer{}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return false, nil
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster(), enq)
+		if _, err := svc.TriggerAI(context.Background(), "t-1", "outsider"); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("error = %v, want %v", err, ErrForbidden)
+		}
+		if len(enq.jobs) != 0 {
+			t.Fatalf("expected no enqueued jobs on forbidden")
+		}
+	})
+
+	t.Run("returns ErrAIBusy when lock is already held", func(t *testing.T) {
+		enq := &spyEnqueuer{}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			acquireAILockFn: func(context.Context, string, string, time.Duration) (Message, error) {
+				return Message{}, ErrAIBusy
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster(), enq)
+		if _, err := svc.TriggerAI(context.Background(), "t-1", "u-1"); !errors.Is(err, ErrAIBusy) {
+			t.Fatalf("error = %v, want %v", err, ErrAIBusy)
+		}
+		if len(enq.jobs) != 0 {
+			t.Fatalf("expected no enqueued jobs when busy")
+		}
+	})
+
+	t.Run("returns ErrAINeedsUserMessage without enqueueing when store rejects turn", func(t *testing.T) {
+		enq := &spyEnqueuer{}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			acquireAILockFn: func(context.Context, string, string, time.Duration) (Message, error) {
+				return Message{}, ErrAINeedsUserMessage
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster(), enq)
+		if _, err := svc.TriggerAI(context.Background(), "t-1", "u-1"); !errors.Is(err, ErrAINeedsUserMessage) {
+			t.Fatalf("error = %v, want %v", err, ErrAINeedsUserMessage)
+		}
+		if len(enq.jobs) != 0 {
+			t.Fatalf("expected no enqueued jobs when user prompt is missing")
+		}
+	})
+
+	t.Run("acquires lock, creates pending message, and enqueues job", func(t *testing.T) {
+		enq := &spyEnqueuer{}
+		var gotModel string
+		var gotTTL time.Duration
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			acquireAILockFn: func(_ context.Context, threadID, model string, staleAfter time.Duration) (Message, error) {
+				gotModel, gotTTL = model, staleAfter
+				return Message{
+					ID:       "m-ai-1",
+					ThreadID: threadID,
+					Role:     RoleAssistant,
+					Model:    strPtr(model),
+					Status:   MessageStatusStreaming,
+				}, nil
+			},
+		}
+
+		svc := NewService(store, ws.NewNoopBroadcaster(), enq)
+		msg, err := svc.TriggerAI(context.Background(), "t-1", "u-1")
+		if err != nil {
+			t.Fatalf("TriggerAI() error = %v", err)
+		}
+		if gotModel != ai.DefaultModelName || gotTTL != staleAILockTTL {
+			t.Fatalf("acquire called with (%q, %v)", gotModel, gotTTL)
+		}
+		if msg.ID != "m-ai-1" || msg.Status != MessageStatusStreaming {
+			t.Fatalf("unexpected msg: %+v", msg)
+		}
+		if len(enq.jobs) != 1 || enq.jobs[0] != (ai.Job{ThreadID: "t-1", MessageID: "m-ai-1"}) {
+			t.Fatalf("enqueued jobs = %+v", enq.jobs)
+		}
+	})
+
+	t.Run("releases lock with non-canceled cleanup context when enqueue fails", func(t *testing.T) {
+		wantErr := errors.New("sqs down")
+		enq := &spyEnqueuer{err: wantErr}
+		var releasedThread, releasedMsg string
+		var cleanupCtxAlive bool
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			acquireAILockFn: func(_ context.Context, threadID, model string, _ time.Duration) (Message, error) {
+				return Message{ID: "m-ai-2", ThreadID: threadID, Role: RoleAssistant, Status: MessageStatusStreaming}, nil
+			},
+			releaseAILockFn: func(ctx context.Context, threadID, messageID string) error {
+				releasedThread, releasedMsg = threadID, messageID
+				cleanupCtxAlive = ctx.Err() == nil
+				return nil
+			},
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		svc := NewService(store, ws.NewNoopBroadcaster(), enq)
+		_, err := svc.TriggerAI(ctx, "t-1", "u-1")
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want %v", err, wantErr)
+		}
+		if releasedThread != "t-1" || releasedMsg != "m-ai-2" {
+			t.Fatalf("released (%q, %q), want (t-1, m-ai-2)", releasedThread, releasedMsg)
+		}
+		if !cleanupCtxAlive {
+			t.Fatal("expected cleanup context to remain uncanceled after caller canceled")
+		}
+	})
+
+	t.Run("records configured AI model on pending assistant message", func(t *testing.T) {
+		var recordedModel string
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			acquireAILockFn: func(_ context.Context, threadID, model string, _ time.Duration) (Message, error) {
+				recordedModel = model
+				return Message{ID: "m-ai-3", ThreadID: threadID, Role: RoleAssistant, Model: &model, Status: MessageStatusStreaming}, nil
+			},
+		}
+
+		svc := NewService(store, ws.NewNoopBroadcaster(), &spyEnqueuer{}).WithAIModel("gpt-5-mini")
+		msg, err := svc.TriggerAI(context.Background(), "t-1", "u-1")
+		if err != nil {
+			t.Fatalf("TriggerAI() unexpected error: %v", err)
+		}
+		if recordedModel != "gpt-5-mini" || msg.Model == nil || *msg.Model != "gpt-5-mini" {
+			t.Fatalf("recordedModel = %q, msg.Model = %v, want gpt-5-mini", recordedModel, msg.Model)
+		}
+	})
+}

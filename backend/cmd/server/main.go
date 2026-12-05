@@ -10,18 +10,25 @@ import (
 	"syscall"
 
 	"github.com/anudeep22003/multiplayer-ai/internal"
+	"github.com/anudeep22003/multiplayer-ai/internal/ai"
 	"github.com/anudeep22003/multiplayer-ai/internal/app"
 	"github.com/anudeep22003/multiplayer-ai/internal/postgres"
 	"github.com/anudeep22003/multiplayer-ai/internal/server"
+	"github.com/anudeep22003/multiplayer-ai/internal/ws"
 	"github.com/joho/godotenv"
 )
+
+type config struct {
+	internal.DBConfig
+	internal.ServerConfig
+}
 
 func main() {
 	if err := godotenv.Load(".env.local"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		log.Fatalf("load .env.local: %v", err)
 	}
 
-	config, err := internal.Load()
+	cfg, err := internal.LoadConfig[config]()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -29,16 +36,22 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := postgres.NewPool(ctx, &config)
+	pool, err := postgres.NewPool(ctx, cfg.DBConfig)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer pool.Close()
 
-	handler := app.NewHandler(pool)
-	srv := server.New(&config, handler)
+	broadcaster := ws.NewNoopBroadcaster()
+	aiEnqueuer := ai.NewNoopEnqueuer()
+	handler := app.NewHandler(app.HandlerDeps{
+		Pool:        pool,
+		Broadcaster: broadcaster,
+		AIEnqueuer:  aiEnqueuer,
+	})
+	srv := server.New(cfg.ServerConfig, handler)
 
-	log.Printf("Starting %s (%s) on %s", config.AppName, config.Environment, srv.Addr)
+	log.Printf("Starting %s (%s) on %s", cfg.AppName, cfg.Environment, srv.Addr)
 	if err := server.Run(ctx, srv); err != nil {
 		log.Fatal(err)
 	}

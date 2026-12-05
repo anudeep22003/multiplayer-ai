@@ -12,6 +12,12 @@ import (
 
 func TestAssemble(t *testing.T) {
 	pingMux := http.NewServeMux()
+	pingMux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	pingMux.HandleFunc("POST /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+	})
 	pingMux.HandleFunc("GET /ping", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -36,9 +42,9 @@ func TestAssemble(t *testing.T) {
 		},
 		{
 			name:       "auth prefix routes to auth mux",
-			method:     http.MethodOptions,
+			method:     http.MethodPost,
 			target:     "/auth/login",
-			wantStatus: http.StatusNoContent,
+			wantStatus: http.StatusBadRequest,
 		},
 		{
 			name:       "auth prefix enforces method from sub-mux",
@@ -51,6 +57,18 @@ func TestAssemble(t *testing.T) {
 			method:     http.MethodGet,
 			target:     "/v1/ping",
 			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "exact prefix GET routes to sub-mux root without redirect",
+			method:     http.MethodGet,
+			target:     "/v1",
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "exact prefix POST routes to sub-mux root without redirect",
+			method:     http.MethodPost,
+			target:     "/v1",
+			wantStatus: http.StatusCreated,
 		},
 		{
 			name:       "unknown route returns 404",

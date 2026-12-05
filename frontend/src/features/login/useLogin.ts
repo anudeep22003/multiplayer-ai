@@ -21,15 +21,28 @@ function restoreLogin(): LoginState {
     : { status: "idle" };
 }
 
+export function validateLoginUsername(
+  raw: string,
+): { ok: true; username: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: "Enter a username." };
+  }
+  if (/\s/.test(trimmed)) {
+    return { ok: false, error: "Username cannot contain spaces." };
+  }
+  return { ok: true, username: trimmed };
+}
+
 export function useLogin() {
   const [state, setState] = useState(restoreLogin);
 
   async function handleLogin(username: string) {
     if (state.status === "submitting" || state.status === "signedIn") return;
 
-    const trimmedUsername = username.trim();
-    if (!trimmedUsername) {
-      setState({ status: "failed", error: "Enter a username." });
+    const validation = validateLoginUsername(username);
+    if (!validation.ok) {
+      setState({ status: "failed", error: validation.error });
       return;
     }
 
@@ -37,7 +50,7 @@ export function useLogin() {
 
     let result: LoginResponse;
     try {
-      result = await login(trimmedUsername);
+      result = await login(validation.username);
     } catch (cause) {
       const error =
         isAxiosError(cause) && !cause.response

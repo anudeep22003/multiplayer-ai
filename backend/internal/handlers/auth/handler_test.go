@@ -25,7 +25,7 @@ func (s stubUserStore) UpsertUser(ctx context.Context, username string) (db.Upse
 }
 
 func TestLogin(t *testing.T) {
-	t.Run("trims username and returns upserted user", func(t *testing.T) {
+	t.Run("trims and lowercases username and returns upserted user", func(t *testing.T) {
 		var gotUsername string
 		store := stubUserStore{
 			fn: func(_ context.Context, username string) (db.UpsertUserRow, error) {
@@ -35,7 +35,7 @@ func TestLogin(t *testing.T) {
 		}
 
 		rec := httptest.NewRecorder()
-		NewMux(store).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"  alice  "}`)))
+		NewMux(store).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"  AlIcE  "}`)))
 
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
@@ -77,7 +77,7 @@ func TestLogin(t *testing.T) {
 
 func TestInvalidLogin(t *testing.T) {
 	mux := NewMux(nil)
-	for _, body := range []string{`{}`, `{"username":"  "}`, `{"username":1}`, `{"username":"valid"} {}`} {
+	for _, body := range []string{`{}`, `{"username":"  "}`, `{"username":"alice smith"}`, `{"username":"alice\tsmith"}`, `{"username":1}`, `{"username":"valid"} {}`} {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body)))
 		if rec.Code != http.StatusBadRequest {
@@ -94,27 +94,13 @@ func TestLoginMethodNotAllowed(t *testing.T) {
 	}
 }
 
-func TestLoginPreflight(t *testing.T) {
-	req := httptest.NewRequest(http.MethodOptions, "/login", nil)
-	req.Header.Set("Origin", "http://localhost:5173")
-	req.Header.Set("Access-Control-Request-Method", "POST")
-	req.Header.Set("Access-Control-Request-Headers", "content-type")
-	rec := httptest.NewRecorder()
-
-	NewMux(nil).ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
-		t.Fatalf("preflight returned %d with body %q, want 204 with empty body", rec.Code, rec.Body.String())
-	}
-}
-
 func TestLoginIntegration(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL not set")
 	}
-	cfg := internal.Config{DatabaseURL: dsn, DBMaxConns: 1, DBConnectTimeout: 5 * time.Second}
-	pool, err := postgres.NewPool(t.Context(), &cfg)
+	cfg := internal.DBConfig{DatabaseURL: dsn, DBMaxConns: 1, DBConnectTimeout: 5 * time.Second}
+	pool, err := postgres.NewPool(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,9 +125,17 @@ func TestLoginIntegration(t *testing.T) {
 
 	mux := NewMux(db.New(tx))
 	var firstID string
-	for _, wantNew := range []bool{true, false} {
+	inputs := []struct {
+		raw     string
+		wantNew bool
+	}{
+		{raw: `{"username":"  alice "}`, wantNew: true},
+		{raw: `{"username":"  AlIcE "}`, wantNew: false},
+	}
+	for _, tc := range inputs {
+		wantNew := tc.wantNew
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"  alice "}`)))
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(tc.raw)))
 		var got struct {
 			UserID   string
 			Username string

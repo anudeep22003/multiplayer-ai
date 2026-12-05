@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"unicode"
 
 	"github.com/anudeep22003/multiplayer-ai/internal/db"
 )
@@ -25,13 +26,8 @@ func NewMux(store UserStore) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("POST /login", h.login)
-	mux.HandleFunc("OPTIONS /login", h.loginPreflight)
 
 	return mux
-}
-
-func (h *handler) loginPreflight(w http.ResponseWriter, _ *http.Request) {
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *handler) login(w http.ResponseWriter, r *http.Request) {
@@ -49,9 +45,13 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	username := strings.TrimSpace(input.Username)
+	username := strings.ToLower(strings.TrimSpace(input.Username))
 	if username == "" {
 		http.Error(w, "username cannot be empty", http.StatusBadRequest)
+		return
+	}
+	if strings.ContainsFunc(username, unicode.IsSpace) {
+		http.Error(w, "username cannot contain spaces", http.StatusBadRequest)
 		return
 	}
 

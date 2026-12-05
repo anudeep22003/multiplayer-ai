@@ -1,0 +1,103 @@
+/**
+ * Infrastructure layer — domain-free HTTP client and normalized API error boundary.
+ *
+ * Abstraction purpose:
+ * - Centralizes Axios configuration and deferred dev-auth header injection in one
+ *   module so features never configure HTTP clients or read session headers directly.
+ * - Normalizes Axios/network failures into a typed `ApiError` union so feature models
+ *   can branch on domain-meaningful error codes without importing Axios.
+ *
+ * Deliberately domain-free: knows nothing about threads, users, or messages.
+ */
+
+import axios, { isAxiosError } from "axios";
+import { readSession } from "@/features/login/session";
+import { VITE_API_URL } from "@/lib/env";
+
+export type ApiErrorCode =
+  | "unauthorized"
+  | "forbidden"
+  | "not_found"
+  | "conflict"
+  | "invalid_input"
+  | "network"
+  | "invalid_response"
+  | "server";
+
+/**
+ * Typed boundary error raised by API gateways.
+ * Uses explicit fields instead of TS constructor parameter properties to comply
+ * with `erasableSyntaxOnly: true` in tsconfig.
+ */
+export class ApiError extends Error {
+  readonly code: ApiErrorCode;
+  readonly status: number | null;
+
+  constructor(
+    code: ApiErrorCode,
+    message: string,
+    status: number | null = null,
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export const api = axios.create({ baseURL: VITE_API_URL });
+
+// Read session dynamically per request (rather than once at startup) so login/logout
+// immediately updates outgoing headers. Swapped for a Supabase JWT header in Step 6.
+api.interceptors.request.use((request) => {
+  const session = readSession();
+  if (session) {
+    request.headers.set("X-Dev-User-Id", session.userId);
+  }
+
+  return request;
+});
+
+function statusToErrorCode(status: number): ApiErrorCode {
+  switch (status) {
+    case 400:
+      return "invalid_input";
+    case 401:
+      return "unauthorized";
+    case 403:
+      return "forbidden";
+    case 404:
+      return "not_found";
+    case 409:
+      return "conflict";
+    default:
+      return "server";
+  }
+}
+
+/**
+ * Normalizes an unknown failure into an `ApiError`.
+ * Note: callers forwarding an `AbortSignal` should let `axios.isCancel(cause)`
+ * propagate untouched so TanStack Query recognizes cancelled requests cleanly.
+ */
+export function toApiError(cause: unknown, fallbackMessage: string): ApiError {
+  if (cause instanceof ApiError) {
+    return cause;
+  }
+
+  if (isAxiosError(cause)) {
+    // In Axios, a missing `response` indicates a network/DNS/CORS/offline failure
+    // where the server was never reached.
+    if (!cause.response) {
+      return new ApiError(
+        "network",
+        "Could not reach the server. Check your connection and try again.",
+      );
+    }
+
+    const status = cause.response.status;
+    return new ApiError(statusToErrorCode(status), fallbackMessage, status);
+  }
+
+  return new ApiError("server", fallbackMessage);
+}
