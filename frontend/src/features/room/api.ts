@@ -136,7 +136,8 @@ export function upsertStreamingMessage(
 
 /**
  * Appends a streamed token delta onto a `streaming` assistant message only when
- * `chunk.seq > current.seq` (making duplicate or out-of-order deliveries a no-op).
+ * `chunk.seq === current.seq + 1` (preventing broken text when a chunk is missed
+ * across a refresh or reconnect until `ai_stream_completed` self-heals the row).
  */
 export function applyStreamChunk(
   existing: ReadonlyArray<Message> | undefined,
@@ -150,6 +151,9 @@ export function applyStreamChunk(
   const list = existing ?? [];
   const current = list.find((message) => message.id === chunk.messageId);
   if (!current) {
+    // Only seed content if chunk 1 beat `ai_stream_started`; otherwise keep a blank
+    // `"Thinking…"` placeholder until `ai_stream_completed` delivers full text.
+    const isInitialChunk = chunk.seq === 1;
     const placeholder: Message = {
       id: chunk.messageId,
       threadId: chunk.threadId,
@@ -158,14 +162,14 @@ export function applyStreamChunk(
       senderUsername: null,
       model: null,
       status: "streaming",
-      seq: chunk.seq,
-      content: chunk.delta,
+      seq: isInitialChunk ? 1 : 0,
+      content: isInitialChunk ? chunk.delta : "",
       createdAt: new Date().toISOString(),
     };
     return [...list, placeholder].sort(compareMessagesAsc);
   }
 
-  if (current.status !== "streaming" || chunk.seq <= current.seq) {
+  if (current.status !== "streaming" || chunk.seq !== current.seq + 1) {
     return list;
   }
 

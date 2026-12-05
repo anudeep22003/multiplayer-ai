@@ -170,6 +170,49 @@ describe("room api", () => {
     });
     expect(next[0].content).toBe("First second");
     expect(next[0].seq).toBe(2);
+
+    // Gapped chunk (e.g. after a missed chunk or mid-stream refresh) is ignored.
+    const gapped = applyStreamChunk(next, {
+      threadId: "thread-1",
+      messageId: "ai-early",
+      delta: " fourth",
+      seq: 4,
+    });
+    expect(gapped[0].content).toBe("First second");
+    expect(gapped[0].seq).toBe(2);
+
+    // Early non-1 chunk creates a blank "Thinking…" placeholder instead of partial mid-sentence text.
+    const earlyGapped = applyStreamChunk(undefined, {
+      threadId: "thread-1",
+      messageId: "ai-mid-join",
+      delta: "mid-sentence fragment",
+      seq: 5,
+    });
+    expect(earlyGapped[0]).toMatchObject({
+      id: "ai-mid-join",
+      status: "streaming",
+      seq: 0,
+      content: "",
+    });
+
+    // A mid-stream refresher at seq: 0 ignores seq: 5 and heals cleanly on ai_stream_completed.
+    const afterRefreshGap = applyStreamChunk(earlyGapped, {
+      threadId: "thread-1",
+      messageId: "ai-mid-join",
+      delta: "another fragment",
+      seq: 5,
+    });
+    expect(afterRefreshGap[0].content).toBe("");
+    expect(afterRefreshGap[0].seq).toBe(0);
+
+    const healed = mergeMessageInList(afterRefreshGap, {
+      ...afterRefreshGap[0],
+      status: "complete",
+      seq: 6,
+      content: "Complete authoritative answer.",
+    });
+    expect(healed[0].content).toBe("Complete authoritative answer.");
+    expect(healed[0].status).toBe("complete");
   });
 
   it("markStreamFailed flips streaming row to failed without regressing complete rows", () => {

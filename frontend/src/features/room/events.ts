@@ -5,7 +5,7 @@
  *   into the thread's TanStack Query cache idempotently by `message.id`.
  * - `ai.stream.started`: upserts a pending `'streaming'` assistant row without regressing
  *   already-received chunks or terminal state.
- * - `ai.stream.chunk`: appends chunk deltas strictly when `seq > current.seq`.
+ * - `ai.stream.chunk`: appends chunk deltas strictly when `seq === current.seq + 1`.
  * - `ai.stream.failed`: marks an active `'streaming'` row as `'failed'`.
  * - `socket.reconnected`: invalidates the thread's messages query so any messages
  *   missed while disconnected are silently resynced from Postgres.
