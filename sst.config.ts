@@ -18,6 +18,7 @@ export default $config({
 
     const databaseUrl = new sst.Secret("DatabaseUrl");
     const openaiApiKey = new sst.Secret("OpenaiApiKey");
+    const wsTicketSecret = new sst.Secret("WsTicketSecret");
     const aiModel = "gpt-5-mini";
 
     // Ephemeral Websocker Connection Registry
@@ -47,6 +48,8 @@ export default $config({
       environment: {
         DATABASE_URL: databaseUrl.value,
         CONNECTIONS_TABLE: connectionsTable.name,
+        WS_TICKET_SECRET: wsTicketSecret.value,
+        WS_TICKET_TTL: "30s",
         DB_MIN_CONNS: "0",
         DB_MAX_CONNS: "4",
       },
@@ -123,6 +126,8 @@ export default $config({
         DATABASE_URL: databaseUrl.value,
         CONNECTIONS_TABLE: connectionsTable.name,
         WS_MANAGEMENT_ENDPOINT: wsApi.managementEndpoint,
+        WS_TICKET_SECRET: wsTicketSecret.value,
+        WS_TICKET_TTL: "30s",
         AI_QUEUE_URL: aiJobsQueue.url,
         AI_MODEL: aiModel,
         DB_MIN_CONNS: "0",
