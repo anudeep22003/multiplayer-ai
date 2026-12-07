@@ -17,17 +17,20 @@ import (
 // HandlerDeps holds the runtime dependencies injected into the HTTP router
 // by cmd/api (real AWS adapters) or cmd/server (local noop adapters).
 type HandlerDeps struct {
-	Pool        *pgxpool.Pool
-	Broadcaster ws.Broadcaster
-	AIEnqueuer  ai.Enqueuer
-	AIModel     string
+	Pool         *pgxpool.Pool
+	Broadcaster  ws.Broadcaster
+	AIEnqueuer   ai.Enqueuer
+	TicketSigner threads.WSTicketSigner
+	AIModel      string
 }
 
 // NewHandler wires all HTTP route groups onto a single root handler.
 func NewHandler(deps HandlerDeps) http.Handler {
 	queries := db.New(deps.Pool)
 	threadStore := threads.NewPostgresStore(deps.Pool, queries)
-	threadSvc := threads.NewService(threadStore, deps.Broadcaster, deps.AIEnqueuer).WithAIModel(deps.AIModel)
+	threadSvc := threads.NewService(threadStore, deps.Broadcaster, deps.AIEnqueuer).
+		WithAIModel(deps.AIModel).
+		WithTicketSigner(deps.TicketSigner)
 
 	return handlers.Assemble(
 		handlers.RouteGroup{

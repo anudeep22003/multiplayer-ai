@@ -12,6 +12,7 @@ import (
 	"github.com/anudeep22003/multiplayer-ai/internal/db"
 	"github.com/anudeep22003/multiplayer-ai/internal/handlers"
 	threadssvc "github.com/anudeep22003/multiplayer-ai/internal/threads"
+	"github.com/anudeep22003/multiplayer-ai/internal/ws"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -23,6 +24,7 @@ type Service interface {
 	ListMessages(ctx context.Context, threadID, userID string) ([]threadssvc.Message, error)
 	CreateMessage(ctx context.Context, threadID, userID, content string) (threadssvc.Message, error)
 	TriggerAI(ctx context.Context, threadID, userID string) (threadssvc.Message, error)
+	IssueWSTicket(ctx context.Context, threadID, userID string) (ws.IssuedTicket, error)
 }
 
 type handler struct {
@@ -66,8 +68,45 @@ func NewMux(svc Service) *http.ServeMux {
 	mux.HandleFunc("GET /{id}/messages", h.listMessages)
 	mux.HandleFunc("POST /{id}/messages", h.createMessage)
 	mux.HandleFunc("POST /{id}/ai", h.triggerAI)
+	mux.HandleFunc("POST /{id}/ws-ticket", h.issueWSTicket)
 
 	return mux
+}
+
+func (h *handler) issueWSTicket(w http.ResponseWriter, r *http.Request) {
+	userID, ok := handlers.UserIDFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	threadID := r.PathValue("id")
+	if !isValidUUID(threadID) {
+		http.Error(w, "invalid thread id", http.StatusBadRequest)
+		return
+	}
+
+	issued, err := h.svc.IssueWSTicket(r.Context(), threadID, userID)
+	if err != nil {
+		switch {
+		case errors.Is(err, threadssvc.ErrForbidden):
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case errors.Is(err, threadssvc.ErrWSTicketsUnavailable):
+			http.Error(w, "websocket tickets unavailable", http.StatusServiceUnavailable)
+		default:
+			http.Error(w, "failed to issue websocket ticket", http.StatusInternalServerError)
+		}
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, struct {
+		Ticket    string    `json:"ticket"`
+		ExpiresAt time.Time `json:"expiresAt"`
+	}{
+		Ticket:    issued.Token,
+		ExpiresAt: issued.ExpiresAt,
+	})
 }
 
 func (h *handler) triggerAI(w http.ResponseWriter, r *http.Request) {

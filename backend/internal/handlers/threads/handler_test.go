@@ -30,6 +30,7 @@ type stubService struct {
 	listMessagesFn  func(ctx context.Context, threadID, userID string) ([]threadssvc.Message, error)
 	createMessageFn func(ctx context.Context, threadID, userID, content string) (threadssvc.Message, error)
 	triggerAIFn     func(ctx context.Context, threadID, userID string) (threadssvc.Message, error)
+	issueWSTicketFn func(ctx context.Context, threadID, userID string) (ws.IssuedTicket, error)
 }
 
 func (s *stubService) CreateThread(ctx context.Context, userID, title string) (db.Thread, error) {
@@ -54,6 +55,10 @@ func (s *stubService) CreateMessage(ctx context.Context, threadID, userID, conte
 
 func (s *stubService) TriggerAI(ctx context.Context, threadID, userID string) (threadssvc.Message, error) {
 	return s.triggerAIFn(ctx, threadID, userID)
+}
+
+func (s *stubService) IssueWSTicket(ctx context.Context, threadID, userID string) (ws.IssuedTicket, error) {
+	return s.issueWSTicketFn(ctx, threadID, userID)
 }
 
 func withUser(req *http.Request, userID string) *http.Request {
@@ -1114,4 +1119,114 @@ func TestTriggerAIIntegration(t *testing.T) {
 	if recCompleted.Code != http.StatusBadRequest {
 		t.Fatalf("trigger after completed assistant message = %d, want %d", recCompleted.Code, http.StatusBadRequest)
 	}
+}
+
+func TestIssueWSTicket(t *testing.T) {
+	const (
+		userID   = "a035565a-896f-4fdf-9b5a-185e78fb0128"
+		threadID = "b035565a-896f-4fdf-9b5a-185e78fb0128"
+	)
+
+	t.Run("returns 200 with ticket, expiresAt, and no-store cache header", func(t *testing.T) {
+		wantExpiry := time.Date(2026, 12, 7, 18, 5, 30, 0, time.UTC)
+		var gotThread, gotUser string
+		svc := &stubService{
+			issueWSTicketFn: func(_ context.Context, tid, uid string) (ws.IssuedTicket, error) {
+				gotThread, gotUser = tid, uid
+				return ws.IssuedTicket{
+					Token:     "v1.payload.sig",
+					ExpiresAt: wantExpiry,
+				}, nil
+			},
+		}
+
+		req := withUser(httptest.NewRequest(http.MethodPost, "/"+threadID+"/ws-ticket", nil), userID)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Fatalf("Cache-Control = %q, want no-store", got)
+		}
+		if gotThread != threadID || gotUser != userID {
+			t.Fatalf("IssueWSTicket called with (%q, %q)", gotThread, gotUser)
+		}
+
+		var body struct {
+			Ticket    string    `json:"ticket"`
+			ExpiresAt time.Time `json:"expiresAt"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Ticket != "v1.payload.sig" || !body.ExpiresAt.Equal(wantExpiry) {
+			t.Fatalf("body = %+v, want ticket=v1.payload.sig expiresAt=%v", body, wantExpiry)
+		}
+	})
+
+	t.Run("maps missing user, invalid thread id, and service errors", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			path     string
+			withUser bool
+			svcErr   error
+			wantCode int
+		}{
+			{
+				name:     "missing user returns 401",
+				path:     "/" + threadID + "/ws-ticket",
+				withUser: false,
+				wantCode: http.StatusUnauthorized,
+			},
+			{
+				name:     "invalid thread uuid returns 400",
+				path:     "/not-a-uuid/ws-ticket",
+				withUser: true,
+				wantCode: http.StatusBadRequest,
+			},
+			{
+				name:     "non-participant returns 403",
+				path:     "/" + threadID + "/ws-ticket",
+				withUser: true,
+				svcErr:   threadssvc.ErrForbidden,
+				wantCode: http.StatusForbidden,
+			},
+			{
+				name:     "unavailable signer returns 503",
+				path:     "/" + threadID + "/ws-ticket",
+				withUser: true,
+				svcErr:   threadssvc.ErrWSTicketsUnavailable,
+				wantCode: http.StatusServiceUnavailable,
+			},
+			{
+				name:     "unexpected error returns 500",
+				path:     "/" + threadID + "/ws-ticket",
+				withUser: true,
+				svcErr:   errors.New("db error"),
+				wantCode: http.StatusInternalServerError,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				svc := &stubService{
+					issueWSTicketFn: func(context.Context, string, string) (ws.IssuedTicket, error) {
+						return ws.IssuedTicket{}, tc.svcErr
+					},
+				}
+				req := httptest.NewRequest(http.MethodPost, tc.path, nil)
+				if tc.withUser {
+					req = withUser(req, userID)
+				}
+				rec := httptest.NewRecorder()
+				NewMux(svc).ServeHTTP(rec, req)
+
+				if rec.Code != tc.wantCode {
+					t.Fatalf("status = %d, want %d: %s", rec.Code, tc.wantCode, rec.Body.String())
+				}
+			})
+		}
+	})
 }

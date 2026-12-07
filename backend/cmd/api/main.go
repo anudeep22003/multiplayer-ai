@@ -24,6 +24,7 @@ import (
 type config struct {
 	internal.DBConfig
 	internal.WSPushConfig
+	internal.WSTicketConfig
 	internal.AIModelConfig
 	AIQueueURL string `env:"AI_QUEUE_URL,notEmpty"`
 }
@@ -60,11 +61,16 @@ func main() {
 	connStore := ws.NewDynamoStore(cfg.ConnectionsTable, ddbClient)
 	broadcaster := ws.NewAPIGWBroadcaster(connStore, apigwClient)
 	aiEnqueuer := ai.NewSQSEnqueuer(cfg.AIQueueURL, sqsClient)
+	ticketSigner, err := ws.NewTicketService(cfg.WSTicketSecret, cfg.WSTicketTTL)
+	if err != nil {
+		log.Fatalf("invalid ws ticket configuration: %v", err)
+	}
 	handler := app.NewHandler(app.HandlerDeps{
-		Pool:        pool,
-		Broadcaster: broadcaster,
-		AIEnqueuer:  aiEnqueuer,
-		AIModel:     cfg.AIModel,
+		Pool:         pool,
+		Broadcaster:  broadcaster,
+		AIEnqueuer:   aiEnqueuer,
+		TicketSigner: ticketSigner,
+		AIModel:      cfg.AIModel,
 	})
 
 	adapter := httpadapter.NewV2(handler)

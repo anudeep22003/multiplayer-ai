@@ -22,6 +22,8 @@ var (
 	ErrAIBusy = errors.New("ai generation already in progress")
 	// ErrAINeedsUserMessage indicates the thread has no unanswered user message for the AI to respond to.
 	ErrAINeedsUserMessage = errors.New("send a message before asking ai")
+	// ErrWSTicketsUnavailable indicates the server was started without a WS ticket signing secret.
+	ErrWSTicketsUnavailable = errors.New("websocket tickets unavailable")
 )
 
 const (
@@ -64,10 +66,11 @@ type Store interface {
 
 // Service implements threads, messages, and async AI trigger domain logic.
 type Service struct {
-	store       Store
-	broadcaster ws.Broadcaster
-	aiEnqueuer  ai.Enqueuer
-	aiModel     string
+	store        Store
+	broadcaster  ws.Broadcaster
+	aiEnqueuer   ai.Enqueuer
+	ticketSigner WSTicketSigner
+	aiModel      string
 }
 
 // NewService constructs a Service backed by store, broadcaster, and aiEnqueuer.
@@ -85,5 +88,11 @@ func (s *Service) WithAIModel(model string) *Service {
 	if trimmed := strings.TrimSpace(model); trimmed != "" {
 		s.aiModel = trimmed
 	}
+	return s
+}
+
+// WithTicketSigner configures the signer used to mint WebSocket connect tickets.
+func (s *Service) WithTicketSigner(signer WSTicketSigner) *Service {
+	s.ticketSigner = signer
 	return s
 }
