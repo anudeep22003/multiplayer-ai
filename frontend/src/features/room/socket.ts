@@ -3,21 +3,23 @@
  *
  * Matches backend Go WebSocket handlers in `backend/cmd/ws/main.go` and
  * `backend/internal/threads/messages.go`:
- * - Connect: `${VITE_WS_URL}?threadId=<uuid>&userId=<uuid>`
+ * - Ticket:  `POST /threads/{id}/ws-ticket` -> `{ ticket, expiresAt }`
+ * - Connect: `${VITE_WS_URL}?threadId=<uuid>&ticket=<hmac-ticket>`
  * - Heartbeat: `$default` route accepts `{"type":"ping"}` to stay under AWS API Gateway's
  *   10-minute idle disconnect timeout.
  * - Server -> Client push: `{ type: "user_message_created", threadId, message }`
  *
  * Abstraction purpose:
- * - Isolates raw `WebSocket` lifecycle, Zod frame validation, heartbeat timers, and
- *   exponential-backoff reconnection behind `ThreadSocketGateway` so all timing and
- *   edge cases are unit-testable in Node without a real browser or server.
+ * - Isolates raw `WebSocket` lifecycle, ticket fetching, Zod frame validation, heartbeat
+ *   timers, and exponential-backoff reconnection behind `ThreadSocketGateway` so all timing
+ *   and race conditions are unit-testable in Node without a real browser or server.
  */
 
 import { z } from "zod";
-import type { ThreadId, UserId } from "@/domain/thread";
+import { ApiError } from "@/api/client";
+import type { ThreadId } from "@/domain/thread";
 import { VITE_WS_URL } from "@/lib/env";
-import { MessageSchema } from "./api";
+import { MessageSchema, roomApi } from "./api";
 import type {
   ServerThreadEvent,
   ThreadSocketGateway,
@@ -51,6 +53,10 @@ export interface ThreadSocketGatewayOptions {
   readonly reconnectBaseDelayMs?: number;
   readonly reconnectMaxDelayMs?: number;
   readonly maxReconnectAttempts?: number;
+  readonly requestTicket?: (
+    threadId: ThreadId,
+    abortSignal?: AbortSignal,
+  ) => Promise<string>;
   readonly createWebSocket?: (url: string) => WebSocketLike;
 }
 
@@ -87,15 +93,15 @@ export const ServerThreadEventSchema = z.discriminatedUnion("type", [
   }),
 ]);
 
-/** Appends `threadId` and `userId` safely while preserving path segments like SST's `/$default`. */
+/** Appends `threadId` and short-lived `ticket` safely while preserving path segments like SST's `/$default`. */
 export function buildSocketUrl(
   baseUrl: string,
   threadId: ThreadId,
-  userId: UserId,
+  ticket: string,
 ): string {
   const url = new URL(baseUrl);
   url.searchParams.set("threadId", threadId);
-  url.searchParams.set("userId", userId);
+  url.searchParams.set("ticket", ticket);
   return url.toString();
 }
 
@@ -143,6 +149,18 @@ function wrapBrowserWebSocket(ws: WebSocket): WebSocketLike {
   return adapter;
 }
 
+function isTerminalTicketError(cause: unknown): boolean {
+  if (!(cause instanceof ApiError)) {
+    return false;
+  }
+
+  return (
+    cause.code === "unauthorized" ||
+    cause.code === "forbidden" ||
+    cause.code === "invalid_input"
+  );
+}
+
 export function createThreadSocketGateway(
   options: ThreadSocketGatewayOptions = {},
 ): ThreadSocketGateway {
@@ -155,13 +173,17 @@ export function createThreadSocketGateway(
     options.reconnectMaxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
   const maxReconnectAttempts =
     options.maxReconnectAttempts ?? DEFAULT_MAX_RECONNECT_ATTEMPTS;
+  const requestTicket =
+    options.requestTicket ??
+    ((threadId: ThreadId, abortSignal?: AbortSignal) =>
+      roomApi.requestWSTicket(threadId, abortSignal));
   const createWebSocket =
     options.createWebSocket ??
     ((url: string) => wrapBrowserWebSocket(new WebSocket(url)));
 
   return {
     connect(
-      params: { readonly threadId: ThreadId; readonly userId: UserId },
+      params: { readonly threadId: ThreadId },
       handlers: ThreadSocketHandlers,
     ): ThreadSocketSubscription {
       if (!baseUrl) {
@@ -172,12 +194,14 @@ export function createThreadSocketGateway(
         };
       }
 
-      const socketUrl = buildSocketUrl(baseUrl, params.threadId, params.userId);
+      const wsBaseUrl = baseUrl;
       let activeSocket: WebSocketLike | null = null;
+      let activeTicketAbort: AbortController | null = null;
       let heartbeatTimer: ReturnType<typeof globalThis.setInterval> | null =
         null;
       let reconnectTimer: ReturnType<typeof globalThis.setTimeout> | null =
         null;
+      let openAttemptSeq = 0;
       let reconnectAttempt = 0;
       let needsResyncOnOpen = false;
       let closedByClient = false;
@@ -193,6 +217,13 @@ export function createThreadSocketGateway(
         if (reconnectTimer !== null) {
           globalThis.clearTimeout(reconnectTimer);
           reconnectTimer = null;
+        }
+      }
+
+      function abortTicketRequest() {
+        if (activeTicketAbort !== null) {
+          activeTicketAbort.abort();
+          activeTicketAbort = null;
         }
       }
 
@@ -243,20 +274,55 @@ export function createThreadSocketGateway(
         clearReconnectTimer();
         reconnectTimer = globalThis.setTimeout(() => {
           reconnectTimer = null;
-          openSocket();
+          void openSocket();
         }, delayMs);
       }
 
-      function openSocket() {
+      async function openSocket() {
         if (closedByClient) {
           return;
         }
 
+        const attemptSeq = ++openAttemptSeq;
+        abortTicketRequest();
         detachAndCloseSocket();
         handlers.onStatusChange(
           reconnectAttempt > 0 ? "reconnecting" : "connecting",
         );
 
+        const ticketAbort = new AbortController();
+        activeTicketAbort = ticketAbort;
+
+        let ticket: string;
+        try {
+          ticket = await requestTicket(params.threadId, ticketAbort.signal);
+        } catch (cause) {
+          if (activeTicketAbort === ticketAbort) {
+            activeTicketAbort = null;
+          }
+          if (closedByClient || attemptSeq !== openAttemptSeq) {
+            return;
+          }
+
+          if (isTerminalTicketError(cause)) {
+            stopHeartbeat();
+            clearReconnectTimer();
+            handlers.onStatusChange("disconnected");
+            return;
+          }
+
+          scheduleReconnectOrDisconnect();
+          return;
+        }
+
+        if (activeTicketAbort === ticketAbort) {
+          activeTicketAbort = null;
+        }
+        if (closedByClient || attemptSeq !== openAttemptSeq) {
+          return;
+        }
+
+        const socketUrl = buildSocketUrl(wsBaseUrl, params.threadId, ticket);
         let socket: WebSocketLike;
         try {
           socket = createWebSocket(socketUrl);
@@ -309,11 +375,13 @@ export function createThreadSocketGateway(
         };
       }
 
-      openSocket();
+      void openSocket();
 
       return {
         close() {
           closedByClient = true;
+          openAttemptSeq += 1;
+          abortTicketRequest();
           stopHeartbeat();
           clearReconnectTimer();
           detachAndCloseSocket(WS_NORMAL_CLOSURE, "client_closed");
@@ -325,11 +393,13 @@ export function createThreadSocketGateway(
             return;
           }
 
+          openAttemptSeq += 1;
+          abortTicketRequest();
           stopHeartbeat();
           clearReconnectTimer();
           reconnectAttempt = 0;
           needsResyncOnOpen = true;
-          openSocket();
+          void openSocket();
         },
       };
     },

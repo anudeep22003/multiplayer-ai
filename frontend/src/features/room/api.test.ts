@@ -6,6 +6,7 @@ import {
   mergeMessageInList,
   parseMessage,
   parseMessageList,
+  parseWSTicketResponse,
   reconcileFetchedMessages,
   upsertStreamingMessage,
 } from "./api";
@@ -295,5 +296,27 @@ describe("room api", () => {
     expect(
       reconcileFetchedMessages([userMsg, cachedStreaming], [userMsg]),
     ).toEqual([userMsg, cachedStreaming]);
+  });
+
+  it("parseWSTicketResponse accepts valid ticket payloads and rejects missing fields", () => {
+    expect(
+      parseWSTicketResponse({
+        ticket: "v1.payload.sig",
+        expiresAt: "2026-12-07T18:05:30Z",
+      }),
+    ).toBe("v1.payload.sig");
+
+    expect(() =>
+      parseWSTicketResponse({
+        ticket: "",
+        expiresAt: "2026-12-07T18:05:30Z",
+      }),
+    ).toThrowError(ApiError);
+
+    expect(() =>
+      parseWSTicketResponse({
+        ticket: "v1.payload.sig",
+      }),
+    ).toThrowError(ApiError);
   });
 });
