@@ -4,7 +4,7 @@ Clients send commands over HTTP and receive thread events over a WebSocket. Post
 
 ## Resource map
 
-SST declares eight primary backend resources in `us-east-2`. The AWS boundary below groups those resources. SST also wires up API routes and integrations, Lambda permissions and execution roles, log groups, and the SQS event source mapping. The `DatabaseUrl` and `OpenaiApiKey` SST secrets supply credentials. [Infrastructure definition](../sst.config.ts)
+SST declares eight primary backend resources in `us-east-2`. The AWS boundary below groups those resources. SST also wires up API routes and integrations, Lambda permissions and execution roles, log groups, and the SQS event source mapping. The `DatabaseUrl`, `OpenaiApiKey`, and `WsTicketSecret` SST secrets supply credentials and signing keys. [Infrastructure definition](../sst.config.ts)
 
 ```mermaid
 flowchart LR
@@ -48,14 +48,19 @@ Postgres holds durable chat state, including thread membership, message history,
 ```mermaid
 sequenceDiagram
     actor Client
+    participant API as HttpApi → ApiHandler
     participant WS as WebSocket API Gateway
     participant Handler as WsHandler
     participant PG as Postgres
     participant Registry as DynamoDB
 
-    Client->>WS: Open WebSocket with threadId and userId
-    WS->>Handler: $connect with threadId, userId and connectionId
-    Handler->>Handler: Validate IDs
+    Client->>API: POST /threads/{id}/ws-ticket
+    API->>PG: Check thread membership
+    PG-->>API: User is a participant
+    API-->>Client: 200 OK with short-lived HMAC ticket
+    Client->>WS: Open WebSocket with threadId and ticket
+    WS->>Handler: $connect with threadId, ticket and connectionId
+    Handler->>Handler: Verify HMAC signature, expiry, and threadId
     Handler->>PG: Check thread membership
     PG-->>Handler: User is a participant
     Handler->>Registry: Save connection with a two-hour expiry
@@ -64,7 +69,7 @@ sequenceDiagram
     WS-->>Client: 101 Switching Protocols
 ```
 
-API Gateway holds the socket open after the handler returns. Once the connection is registered, either the API or the worker can push to it. On disconnect, API Gateway invokes the handler again to remove the record. [WebSocket routes](cmd/ws/main.go) · [Connection hooks](internal/ws/connection_hooks.go)
+The API mints a stateless, 30-second HMAC-SHA256 ticket bound to the user and thread, keeping `WsHandler` decoupled from HTTP auth. API Gateway holds the socket open after the handler returns. Once the connection is registered, either the API or the worker can push to it. On disconnect, API Gateway invokes the handler again to remove the record. [Ticket service](internal/ws/ticket.go) · [WebSocket routes](cmd/ws/main.go) · [Connection hooks](internal/ws/connection_hooks.go)
 
 ## Posting a message or requesting AI
 

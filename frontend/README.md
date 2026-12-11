@@ -17,7 +17,7 @@ flowchart TD
     view["React view · AskAIBar and MessageList"]
     command["Room controller command"]
     rest["REST gateway"]
-    socket["WebSocket gateway · validate server frames"]
+    socket["WebSocket gateway · request WS ticket and validate frames"]
     translate["useThreadSocket · translate ServerThreadEvent"]
     bus["Domain events · EventBus of AppEvent"]
     reduce["Room and Lobby subscribers · apply update rules"]
@@ -63,7 +63,7 @@ If a second participant triggers AI, the first participant receives only the soc
 | Derived domain and view state | Pure selectors and controller hooks, computed on read | Whether the thread has an unanswered user message, whether Ask AI is enabled, how to label each sender |
 | Ephemeral interaction state   | Owning component                                      | Unsubmitted composer text or an open mobile drawer                                                     |
 
-The event bus carries facts that subscribers act on. Other changes have a single owner and take a shorter path. For example, creating a thread updates the lobby cache directly and navigates to its URL. Typing in the composer updates a local draft. [Lobby controller](src/features/lobby/useLobbyController.ts) · [Message composer](src/features/room/MessageComposer.tsx)
+The event bus carries facts that subscribers act on. Other changes have a single owner and take a shorter path. For example, creating a thread updates the lobby cache directly and navigates to its URL. Typing in the composer updates a local draft. Ephemeral 30-second WebSocket connect tickets are requested directly inside the socket gateway on each connect and reconnect rather than cached in TanStack Query. [Lobby controller](src/features/lobby/useLobbyController.ts) · [Message composer](src/features/room/MessageComposer.tsx) · [WebSocket gateway](src/features/room/socket.ts)
 
 ## Development
 
