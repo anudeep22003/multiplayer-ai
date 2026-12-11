@@ -3,21 +3,23 @@
  *
  * Matches backend Go WebSocket handlers in `backend/cmd/ws/main.go` and
  * `backend/internal/threads/messages.go`:
- * - Connect: `${VITE_WS_URL}?threadId=<uuid>&userId=<uuid>`
+ * - Ticket:  `POST /threads/{id}/ws-ticket` -> `{ ticket, expiresAt }`
+ * - Connect: `${VITE_WS_URL}?threadId=<uuid>&ticket=<hmac-ticket>`
  * - Heartbeat: `$default` route accepts `{"type":"ping"}` to stay under AWS API Gateway's
  *   10-minute idle disconnect timeout.
  * - Server -> Client push: `{ type: "user_message_created", threadId, message }`
  *
  * Abstraction purpose:
- * - Isolates raw `WebSocket` lifecycle, Zod frame validation, heartbeat timers, and
- *   exponential-backoff reconnection behind `ThreadSocketGateway` so all timing and
- *   edge cases are unit-testable in Node without a real browser or server.
+ * - Isolates raw `WebSocket` lifecycle, ticket fetching, Zod frame validation, heartbeat
+ *   timers, and exponential-backoff reconnection behind `ThreadSocketGateway` so all timing
+ *   and race conditions are unit-testable in Node without a real browser or server.
  */
 
 import { z } from "zod";
-import type { ThreadId, UserId } from "@/domain/thread";
+import { ApiError } from "@/api/client";
+import type { ThreadId } from "@/domain/thread";
 import { VITE_WS_URL } from "@/lib/env";
-import { MessageSchema } from "./api";
+import { MessageSchema, roomApi } from "./api";
 import type {
   ServerThreadEvent,
   ThreadSocketGateway,
@@ -51,6 +53,10 @@ export interface ThreadSocketGatewayOptions {
   readonly reconnectBaseDelayMs?: number;
   readonly reconnectMaxDelayMs?: number;
   readonly maxReconnectAttempts?: number;
+  readonly requestTicket?: (
+    threadId: ThreadId,
+    abortSignal?: AbortSignal,
+  ) => Promise<string>;
   readonly createWebSocket?: (url: string) => WebSocketLike;
 }
 
@@ -87,15 +93,15 @@ export const ServerThreadEventSchema = z.discriminatedUnion("type", [
   }),
 ]);
 
-/** Appends `threadId` and `userId` safely while preserving path segments like SST's `/$default`. */
+/** Appends `threadId` and short-lived `ticket` safely while preserving path segments like SST's `/$default`. */
 export function buildSocketUrl(
   baseUrl: string,
   threadId: ThreadId,
-  userId: UserId,
+  ticket: string,
 ): string {
   const url = new URL(baseUrl);
   url.searchParams.set("threadId", threadId);
-  url.searchParams.set("userId", userId);
+  url.searchParams.set("ticket", ticket);
   return url.toString();
 }
 
@@ -143,6 +149,25 @@ function wrapBrowserWebSocket(ws: WebSocket): WebSocketLike {
   return adapter;
 }
 
+/**
+ * Classifies ticket errors that cannot recover via automatic reconnect backoff.
+ *
+ * Transient errors (network drops, 5xx/503) trigger exponential-backoff retries,
+ * whereas auth/membership/validation failures (`401`/`403`/`400`) are terminal
+ * and settle immediately into `"disconnected"` to avoid pointless retry loops.
+ */
+function isTerminalTicketError(cause: unknown): boolean {
+  if (!(cause instanceof ApiError)) {
+    return false;
+  }
+
+  return (
+    cause.code === "unauthorized" ||
+    cause.code === "forbidden" ||
+    cause.code === "invalid_input"
+  );
+}
+
 export function createThreadSocketGateway(
   options: ThreadSocketGatewayOptions = {},
 ): ThreadSocketGateway {
@@ -155,13 +180,17 @@ export function createThreadSocketGateway(
     options.reconnectMaxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
   const maxReconnectAttempts =
     options.maxReconnectAttempts ?? DEFAULT_MAX_RECONNECT_ATTEMPTS;
+  const requestTicket =
+    options.requestTicket ??
+    ((threadId: ThreadId, abortSignal?: AbortSignal) =>
+      roomApi.requestWSTicket(threadId, abortSignal));
   const createWebSocket =
     options.createWebSocket ??
     ((url: string) => wrapBrowserWebSocket(new WebSocket(url)));
 
   return {
     connect(
-      params: { readonly threadId: ThreadId; readonly userId: UserId },
+      params: { readonly threadId: ThreadId },
       handlers: ThreadSocketHandlers,
     ): ThreadSocketSubscription {
       if (!baseUrl) {
@@ -172,12 +201,14 @@ export function createThreadSocketGateway(
         };
       }
 
-      const socketUrl = buildSocketUrl(baseUrl, params.threadId, params.userId);
+      const wsBaseUrl = baseUrl;
       let activeSocket: WebSocketLike | null = null;
+      let activeTicketAbort: AbortController | null = null;
       let heartbeatTimer: ReturnType<typeof globalThis.setInterval> | null =
         null;
       let reconnectTimer: ReturnType<typeof globalThis.setTimeout> | null =
         null;
+      let openAttemptSeq = 0;
       let reconnectAttempt = 0;
       let needsResyncOnOpen = false;
       let closedByClient = false;
@@ -193,6 +224,13 @@ export function createThreadSocketGateway(
         if (reconnectTimer !== null) {
           globalThis.clearTimeout(reconnectTimer);
           reconnectTimer = null;
+        }
+      }
+
+      function abortTicketRequest() {
+        if (activeTicketAbort !== null) {
+          activeTicketAbort.abort();
+          activeTicketAbort = null;
         }
       }
 
@@ -243,20 +281,66 @@ export function createThreadSocketGateway(
         clearReconnectTimer();
         reconnectTimer = globalThis.setTimeout(() => {
           reconnectTimer = null;
-          openSocket();
+          void openSocket();
         }, delayMs);
       }
 
-      function openSocket() {
+      /**
+       * Requests a fresh WS ticket and opens a new WebSocket connection.
+       *
+       * Concurrency / staleness guards across the `await requestTicket(...)` boundary:
+       * - `attemptSeq` captures this invocation's generation from `openAttemptSeq`.
+       *   If `close()` or a newer `reconnect()`/`openSocket()` runs while the ticket
+       *   request is in flight, `openAttemptSeq` advances and this call exits early
+       *   without opening a zombie socket or scheduling a duplicate retry.
+       * - `ticketAbort` is this invocation's local `AbortController`, stored in the
+       *   shared `activeTicketAbort` slot so `close()`/`reconnect()` can cancel it.
+       *   In `finally`, we only clear `activeTicketAbort` if it still points to our
+       *   own `ticketAbort` so a superseded attempt never wipes a newer attempt's controller.
+       */
+      async function openSocket() {
         if (closedByClient) {
           return;
         }
 
+        const attemptSeq = ++openAttemptSeq;
+        abortTicketRequest();
         detachAndCloseSocket();
         handlers.onStatusChange(
           reconnectAttempt > 0 ? "reconnecting" : "connecting",
         );
 
+        const ticketAbort = new AbortController();
+        activeTicketAbort = ticketAbort;
+
+        let ticket: string;
+        try {
+          ticket = await requestTicket(params.threadId, ticketAbort.signal);
+        } catch (cause) {
+          if (closedByClient || attemptSeq !== openAttemptSeq) {
+            return;
+          }
+
+          if (isTerminalTicketError(cause)) {
+            stopHeartbeat();
+            clearReconnectTimer();
+            handlers.onStatusChange("disconnected");
+            return;
+          }
+
+          scheduleReconnectOrDisconnect();
+          return;
+        } finally {
+          if (activeTicketAbort === ticketAbort) {
+            activeTicketAbort = null;
+          }
+        }
+
+        if (closedByClient || attemptSeq !== openAttemptSeq) {
+          return;
+        }
+
+        const socketUrl = buildSocketUrl(wsBaseUrl, params.threadId, ticket);
         let socket: WebSocketLike;
         try {
           socket = createWebSocket(socketUrl);
@@ -265,6 +349,10 @@ export function createThreadSocketGateway(
           return;
         }
 
+        // `activeSocket` is the mutable pointer to whichever socket is currently live,
+        // while `socket` is this call's immutable local reference to the same instance.
+        // Callbacks attach to `socket` (non-null) and check `activeSocket !== socket`
+        // so any late queued event from a closed or replaced socket safely no-ops.
         activeSocket = socket;
 
         socket.onopen = () => {
@@ -309,11 +397,13 @@ export function createThreadSocketGateway(
         };
       }
 
-      openSocket();
+      void openSocket();
 
       return {
         close() {
           closedByClient = true;
+          openAttemptSeq += 1;
+          abortTicketRequest();
           stopHeartbeat();
           clearReconnectTimer();
           detachAndCloseSocket(WS_NORMAL_CLOSURE, "client_closed");
@@ -325,11 +415,13 @@ export function createThreadSocketGateway(
             return;
           }
 
+          openAttemptSeq += 1;
+          abortTicketRequest();
           stopHeartbeat();
           clearReconnectTimer();
           reconnectAttempt = 0;
           needsResyncOnOpen = true;
-          openSocket();
+          void openSocket();
         },
       };
     },

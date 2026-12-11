@@ -35,6 +35,12 @@ type WSPushConfig struct {
 	WSManagementEndpoint string `env:"WS_MANAGEMENT_ENDPOINT,notEmpty"`
 }
 
+// WSTicketConfig holds the shared HMAC signing secret and TTL for WebSocket connect tickets.
+type WSTicketConfig struct {
+	WSTicketSecret string        `env:"WS_TICKET_SECRET,notEmpty"`
+	WSTicketTTL    time.Duration `env:"WS_TICKET_TTL" envDefault:"30s"`
+}
+
 // AIModelConfig holds the canonical AI model name shared by binaries that create or run AI jobs.
 type AIModelConfig struct {
 	AIModel string `env:"AI_MODEL" envDefault:"gpt-5-mini"`

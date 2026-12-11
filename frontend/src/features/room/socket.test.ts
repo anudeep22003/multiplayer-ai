@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/api/client";
 import type { Message, SocketConnectionStatus } from "./contracts";
 import {
   buildSocketUrl,
@@ -62,6 +63,11 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
   };
 }
 
+async function flushMicrotasks() {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
 describe("room socket", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -71,15 +77,15 @@ describe("room socket", () => {
     vi.useRealTimers();
   });
 
-  it("buildSocketUrl preserves /$default path and appends threadId and userId", () => {
+  it("buildSocketUrl preserves /$default path and appends threadId and ticket", () => {
     const url = buildSocketUrl(
       "wss://abc.execute-api.us-east-2.amazonaws.com/$default",
       "thread-123",
-      "user-456",
+      "v1.payload.sig",
     );
 
     expect(url).toBe(
-      "wss://abc.execute-api.us-east-2.amazonaws.com/$default?threadId=thread-123&userId=user-456",
+      "wss://abc.execute-api.us-east-2.amazonaws.com/$default?threadId=thread-123&ticket=v1.payload.sig",
     );
   });
 
@@ -154,24 +160,31 @@ describe("room socket", () => {
   });
 
   it("reports disabled and returns a no-op subscription when baseUrl is unset", () => {
-    const gateway = createThreadSocketGateway({ baseUrl: undefined });
+    const requestTicket = vi.fn();
+    const gateway = createThreadSocketGateway({
+      baseUrl: undefined,
+      requestTicket,
+    });
     const onStatusChange = vi.fn();
 
     const sub = gateway.connect(
-      { threadId: "t-1", userId: "u-1" },
+      { threadId: "t-1" },
       { onStatusChange, onEvent: vi.fn(), onReconnected: vi.fn() },
     );
     sub.reconnect();
     sub.close();
 
+    expect(requestTicket).not.toHaveBeenCalled();
     expect(onStatusChange).toHaveBeenCalledTimes(1);
     expect(onStatusChange).toHaveBeenCalledWith("disabled");
   });
 
-  it("delivers matching thread events and ignores mismatched threadId or malformed frames", () => {
+  it("fetches a ticket, delivers matching thread events, and ignores mismatched threadId or malformed frames", async () => {
     const sockets: FakeWebSocket[] = [];
+    const requestTicket = vi.fn().mockResolvedValue("ticket-1");
     const gateway = createThreadSocketGateway({
       baseUrl: "wss://example.com/$default",
+      requestTicket,
       createWebSocket: (url) => {
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
@@ -184,7 +197,7 @@ describe("room socket", () => {
     const onReconnected = vi.fn();
 
     const sub = gateway.connect(
-      { threadId: "t-1", userId: "u-1" },
+      { threadId: "t-1" },
       {
         onStatusChange: (s) => statuses.push(s),
         onEvent,
@@ -193,8 +206,12 @@ describe("room socket", () => {
     );
 
     expect(statuses).toEqual(["connecting"]);
+    expect(requestTicket).toHaveBeenCalledWith("t-1", expect.any(AbortSignal));
+
+    await flushMicrotasks();
+
     expect(sockets[0]?.url).toBe(
-      "wss://example.com/$default?threadId=t-1&userId=u-1",
+      "wss://example.com/$default?threadId=t-1&ticket=ticket-1",
     );
 
     sockets[0]?.simulateOpen();
@@ -231,11 +248,12 @@ describe("room socket", () => {
     sub.close();
   });
 
-  it("sends periodic $default ping heartbeats while connected and stops on close", () => {
+  it("sends periodic $default ping heartbeats while connected and stops on close", async () => {
     const sockets: FakeWebSocket[] = [];
     const gateway = createThreadSocketGateway({
       baseUrl: "wss://example.com/$default",
       heartbeatIntervalMs: 30_000,
+      requestTicket: vi.fn().mockResolvedValue("ticket-1"),
       createWebSocket: (url) => {
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
@@ -244,9 +262,11 @@ describe("room socket", () => {
     });
 
     const sub = gateway.connect(
-      { threadId: "t-1", userId: "u-1" },
+      { threadId: "t-1" },
       { onStatusChange: vi.fn(), onEvent: vi.fn(), onReconnected: vi.fn() },
     );
+
+    await flushMicrotasks();
 
     sockets[0]?.simulateOpen();
     vi.advanceTimersByTime(65_000);
@@ -263,13 +283,16 @@ describe("room socket", () => {
     ]);
   });
 
-  it("retries unexpected drops with exponential backoff, fires onReconnected on recovery, and stops after maxAttempts", () => {
+  it("fetches a fresh ticket on automatic backoff reconnect and manual reconnect", async () => {
     const sockets: FakeWebSocket[] = [];
+    let ticketNum = 0;
+    const requestTicket = vi.fn(async () => `ticket-${++ticketNum}`);
     const gateway = createThreadSocketGateway({
       baseUrl: "wss://example.com/$default",
       reconnectBaseDelayMs: 1000,
       reconnectMaxDelayMs: 4000,
       maxReconnectAttempts: 2,
+      requestTicket,
       createWebSocket: (url) => {
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
@@ -281,7 +304,7 @@ describe("room socket", () => {
     const onReconnected = vi.fn();
 
     const sub = gateway.connect(
-      { threadId: "t-1", userId: "u-1" },
+      { threadId: "t-1" },
       {
         onStatusChange: (s) => statuses.push(s),
         onEvent: vi.fn(),
@@ -289,13 +312,17 @@ describe("room socket", () => {
       },
     );
 
+    await flushMicrotasks();
+    expect(sockets[0]?.url).toContain("ticket=ticket-1");
     sockets[0]?.simulateOpen();
+
     // Unexpected drop -> schedules attempt 1 after 1000ms
     sockets[0]?.simulateClose();
     expect(statuses.at(-1)).toBe("reconnecting");
 
-    vi.advanceTimersByTime(1000);
+    await vi.advanceTimersByTimeAsync(1000);
     expect(sockets).toHaveLength(2);
+    expect(sockets[1]?.url).toContain("ticket=ticket-2");
 
     // Attempt 1 recovers -> connected + onReconnected fired
     sockets[1]?.simulateOpen();
@@ -304,17 +331,21 @@ describe("room socket", () => {
 
     // Drop again and fail both attempts -> settles into "disconnected"
     sockets[1]?.simulateClose();
-    vi.advanceTimersByTime(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets[2]?.url).toContain("ticket=ticket-3");
     sockets[2]?.simulateClose();
-    vi.advanceTimersByTime(2000);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sockets[3]?.url).toContain("ticket=ticket-4");
     sockets[3]?.simulateClose();
 
     expect(statuses.at(-1)).toBe("disconnected");
     expect(sockets).toHaveLength(4);
 
-    // Manual reconnect resets attempts and triggers onReconnected on open
+    // Manual reconnect resets attempts and requests a fresh ticket
     sub.reconnect();
+    await flushMicrotasks();
     expect(sockets).toHaveLength(5);
+    expect(sockets[4]?.url).toContain("ticket=ticket-5");
     sockets[4]?.simulateOpen();
     expect(statuses.at(-1)).toBe("connected");
     expect(onReconnected).toHaveBeenCalledTimes(2);
@@ -322,11 +353,75 @@ describe("room socket", () => {
     sub.close();
   });
 
-  it("never reconnects after intentional client close", () => {
+  it("retries transient ticket failures with backoff and stops immediately on terminal auth errors", async () => {
     const sockets: FakeWebSocket[] = [];
+    const requestTicket = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError("network", "offline"))
+      .mockResolvedValueOnce("ticket-recovered")
+      .mockRejectedValueOnce(new ApiError("forbidden", "not allowed", 403));
+
     const gateway = createThreadSocketGateway({
       baseUrl: "wss://example.com/$default",
       reconnectBaseDelayMs: 500,
+      maxReconnectAttempts: 3,
+      requestTicket,
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const statuses: SocketConnectionStatus[] = [];
+    const sub = gateway.connect(
+      { threadId: "t-1" },
+      {
+        onStatusChange: (s) => statuses.push(s),
+        onEvent: vi.fn(),
+        onReconnected: vi.fn(),
+      },
+    );
+
+    // First attempt hits transient network error -> enters reconnecting backoff
+    await flushMicrotasks();
+    expect(sockets).toHaveLength(0);
+    expect(statuses.at(-1)).toBe("reconnecting");
+
+    // Backoff succeeds -> socket opens with recovered ticket
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]?.url).toContain("ticket=ticket-recovered");
+    sockets[0]?.simulateOpen();
+
+    // Subsequent manual reconnect hits 403 forbidden -> stops immediately without retrying
+    sub.reconnect();
+    await flushMicrotasks();
+    expect(statuses.at(-1)).toBe("disconnected");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(requestTicket).toHaveBeenCalledTimes(3);
+
+    sub.close();
+  });
+
+  it("aborts and discards in-flight ticket requests on close and manual reconnect", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const pending: Array<{
+      signal: AbortSignal | undefined;
+      resolve: (ticket: string) => void;
+    }> = [];
+
+    const requestTicket = vi.fn(
+      (_threadId: string, abortSignal?: AbortSignal) =>
+        new Promise<string>((resolve) => {
+          pending.push({ signal: abortSignal, resolve });
+        }),
+    );
+
+    const gateway = createThreadSocketGateway({
+      baseUrl: "wss://example.com/$default",
+      reconnectBaseDelayMs: 500,
+      requestTicket,
       createWebSocket: (url) => {
         const ws = new FakeWebSocket(url);
         sockets.push(ws);
@@ -335,14 +430,30 @@ describe("room socket", () => {
     });
 
     const sub = gateway.connect(
-      { threadId: "t-1", userId: "u-1" },
+      { threadId: "t-1" },
       { onStatusChange: vi.fn(), onEvent: vi.fn(), onReconnected: vi.fn() },
     );
 
-    sockets[0]?.simulateOpen();
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.signal?.aborted).toBe(false);
+
+    // Manual reconnect aborts attempt 1 and starts attempt 2
+    sub.reconnect();
+    expect(pending[0]?.signal?.aborted).toBe(true);
+    expect(pending).toHaveLength(2);
+
+    // Even if attempt 1 resolves out of order, it must be ignored
+    pending[0]?.resolve("stale-ticket-1");
+    await flushMicrotasks();
+    expect(sockets).toHaveLength(0);
+
+    // Closing aborts attempt 2 and ignores its late resolution
     sub.close();
+    expect(pending[1]?.signal?.aborted).toBe(true);
+    pending[1]?.resolve("stale-ticket-2");
+    await flushMicrotasks();
     vi.advanceTimersByTime(10_000);
 
-    expect(sockets).toHaveLength(1);
+    expect(sockets).toHaveLength(0);
   });
 });

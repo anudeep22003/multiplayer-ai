@@ -149,4 +149,36 @@ func TestLoadConfig(t *testing.T) {
 			t.Errorf("unexpected overridden AIWorkerConfig: %+v", overrideCfg)
 		}
 	})
+
+	t.Run("WSTicketConfig requires WS_TICKET_SECRET and defaults TTL to 30s", func(t *testing.T) {
+		t.Setenv("WS_TICKET_SECRET", "")
+		t.Setenv("WS_TICKET_TTL", "")
+
+		if _, err := LoadConfig[WSTicketConfig](); err == nil {
+			t.Fatal("expected error when WS_TICKET_SECRET is empty, got nil")
+		}
+
+		wantSecret := "0123456789abcdef0123456789abcdef"
+		t.Setenv("WS_TICKET_SECRET", wantSecret)
+
+		cfg, err := LoadConfig[WSTicketConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[WSTicketConfig]() unexpected error: %v", err)
+		}
+		if cfg.WSTicketSecret != wantSecret {
+			t.Errorf("WSTicketSecret = %q, want %q", cfg.WSTicketSecret, wantSecret)
+		}
+		if cfg.WSTicketTTL != 30*time.Second {
+			t.Errorf("WSTicketTTL = %v, want 30s", cfg.WSTicketTTL)
+		}
+
+		t.Setenv("WS_TICKET_TTL", "45s")
+		overrideCfg, err := LoadConfig[WSTicketConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[WSTicketConfig]() override error: %v", err)
+		}
+		if overrideCfg.WSTicketTTL != 45*time.Second {
+			t.Errorf("WSTicketTTL override = %v, want 45s", overrideCfg.WSTicketTTL)
+		}
+	})
 }

@@ -110,6 +110,10 @@ export interface RoomGateway {
   ): Promise<ReadonlyArray<Message>>;
   createMessage(threadId: ThreadId, content: string): Promise<Message>;
   triggerAI(threadId: ThreadId): Promise<Message>;
+  requestWSTicket(
+    threadId: ThreadId,
+    abortSignal?: AbortSignal,
+  ): Promise<string>;
 }
 
 export interface ThreadSocketSubscription {
@@ -125,7 +129,7 @@ export interface ThreadSocketHandlers {
 
 export interface ThreadSocketGateway {
   connect(
-    params: { readonly threadId: ThreadId; readonly userId: UserId },
+    params: { readonly threadId: ThreadId },
     handlers: ThreadSocketHandlers,
   ): ThreadSocketSubscription;
 }

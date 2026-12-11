@@ -58,9 +58,9 @@ export function useThreadSocket({
   const onAIStreamEventRef = useRef(onAIStreamEvent);
   onAIStreamEventRef.current = onAIStreamEvent;
 
-  // Synchronize external WebSocket subscription with the active verified thread.
+  // Synchronize external WebSocket subscription with the active verified thread and user session.
   useEffect(() => {
-    if (!enabled) {
+    if (!enabled || !userId) {
       subscriptionRef.current = null;
       onStatusChangeRef.current?.("disconnected");
       return;
@@ -69,7 +69,7 @@ export function useThreadSocket({
     let active = true;
 
     const subscription = gateway.connect(
-      { threadId, userId },
+      { threadId },
       {
         onStatusChange(status) {
           if (active) {
@@ -166,7 +166,7 @@ export function useThreadSocket({
   }, []);
 
   return {
-    connectionStatus: enabled ? socketStatus : "disconnected",
+    connectionStatus: enabled && userId ? socketStatus : "disconnected",
     reconnect,
   };
 }

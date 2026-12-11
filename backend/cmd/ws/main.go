@@ -25,10 +25,19 @@ const (
 	routeDefault    = "$default"
 
 	queryParamThreadID = "threadId"
-	queryParamUserID   = "userId"
+	queryParamTicket   = "ticket"
 )
 
-func newHandler(hooks *ws.ConnectionHooks) func(context.Context, events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error) {
+type connectionLifecycle interface {
+	OnConnect(ctx context.Context, connectionID, threadID, userID string) error
+	OnDisconnect(ctx context.Context, connectionID string) error
+}
+
+type ticketVerifier interface {
+	Verify(token, expectedThreadID string) (ws.TicketClaims, error)
+}
+
+func newHandler(hooks connectionLifecycle, verifier ticketVerifier) func(context.Context, events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error) {
 	return func(ctx context.Context, req events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error) {
 		route := req.RequestContext.RouteKey
 		connID := req.RequestContext.ConnectionID
@@ -41,8 +50,19 @@ func newHandler(hooks *ws.ConnectionHooks) func(context.Context, events.APIGatew
 		switch route {
 		case routeConnect:
 			threadID := req.QueryStringParameters[queryParamThreadID]
-			userID := req.QueryStringParameters[queryParamUserID]
-			if err := hooks.OnConnect(ctx, connID, threadID, userID); err != nil {
+			ticket := req.QueryStringParameters[queryParamTicket]
+
+			claims, err := verifier.Verify(ticket, threadID)
+			if err != nil {
+				reason := "invalid"
+				if errors.Is(err, ws.ErrExpiredTicket) {
+					reason = "expired"
+				}
+				slog.Warn("ws connect ticket rejected", "connId", connID, "threadId", threadID, "reason", reason)
+				return events.APIGatewayProxyResponse{StatusCode: http.StatusUnauthorized}, nil
+			}
+
+			if err := hooks.OnConnect(ctx, connID, threadID, claims.UserID); err != nil {
 				switch {
 				case errors.Is(err, ws.ErrUnauthorized):
 					return events.APIGatewayProxyResponse{StatusCode: http.StatusUnauthorized}, nil
@@ -72,6 +92,7 @@ func newHandler(hooks *ws.ConnectionHooks) func(context.Context, events.APIGatew
 
 type config struct {
 	internal.DBConfig
+	internal.WSTicketConfig
 	ConnectionsTable string `env:"CONNECTIONS_TABLE,notEmpty"`
 }
 
@@ -101,6 +122,10 @@ func main() {
 	ddbClient := dynamodb.NewFromConfig(awsCfg)
 	connStore := ws.NewDynamoStore(cfg.ConnectionsTable, ddbClient)
 	hooks := ws.NewConnectionHooks(connStore, db.New(pool))
+	verifier, err := ws.NewTicketService(cfg.WSTicketSecret, cfg.WSTicketTTL)
+	if err != nil {
+		log.Fatalf("invalid ws ticket configuration: %v", err)
+	}
 
-	lambda.Start(newHandler(hooks))
+	lambda.Start(newHandler(hooks, verifier))
 }

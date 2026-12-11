@@ -12,7 +12,7 @@ import { AppRuntimeProvider } from "@/app/AppRuntimeContext";
 import { AppShell } from "@/app/AppShell";
 import { createAppRuntime } from "@/app/runtime";
 import { WorkspaceEmptyPane } from "@/app/WorkspaceEmptyPane";
-import type { Thread, ThreadId, UserId } from "@/domain/thread";
+import type { Thread, ThreadId } from "@/domain/thread";
 import type { LobbyGateway } from "@/features/lobby/contracts";
 import { ThemeProvider } from "@/features/theme/theme-provider";
 import type {
@@ -57,7 +57,7 @@ function makeMessage(overrides: Partial<Message> = {}): Message {
 }
 
 interface RecordedSocketConnection {
-  readonly params: { readonly threadId: ThreadId; readonly userId: UserId };
+  readonly params: { readonly threadId: ThreadId };
   readonly handlers: ThreadSocketHandlers;
   readonly close: ReturnType<typeof vi.fn>;
   readonly reconnect: ReturnType<typeof vi.fn>;
@@ -119,6 +119,7 @@ function renderRoomApp(options: {
     options.socketGateway ?? createFakeSocketGateway(true).gateway;
   const roomGateway: RoomGateway = {
     triggerAI: vi.fn(),
+    requestWSTicket: vi.fn().mockResolvedValue("ticket-1"),
     ...options.roomGateway,
   };
 
@@ -198,7 +199,6 @@ describe("Thread Room (browser)", () => {
     expect(fakeSocket.connections).toHaveLength(1);
     expect(fakeSocket.connections[0]?.params).toEqual({
       threadId: "t-1",
-      userId: TEST_SESSION.userId,
     });
   });
 

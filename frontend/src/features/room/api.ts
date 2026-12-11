@@ -3,9 +3,10 @@
  * idempotent cache merge / AI stream state helpers.
  *
  * Matches backend Go handlers in `backend/internal/handlers/threads/handler.go`:
- * - GET  /threads/{id}/messages -> 200 { messages: Message[] } (chronological)
- * - POST /threads/{id}/messages -> 201 { message: Message }    ({ content: string })
- * - POST /threads/{id}/ai       -> 202 { message: Message }    (409 if already generating)
+ * - GET  /threads/{id}/messages  -> 200 { messages: Message[] } (chronological)
+ * - POST /threads/{id}/messages  -> 201 { message: Message }    ({ content: string })
+ * - POST /threads/{id}/ai        -> 202 { message: Message }    (409 if already generating)
+ * - POST /threads/{id}/ws-ticket -> 200 { ticket: string, expiresAt: string }
  */
 
 import axios from "axios";
@@ -33,6 +34,11 @@ export const ListMessagesResponseSchema = z.object({
 
 export const MessageEnvelopeSchema = z.object({
   message: MessageSchema,
+});
+
+export const WSTicketResponseSchema = z.object({
+  ticket: z.string().min(1),
+  expiresAt: z.string().min(1),
 });
 
 export const roomQueryKeys = {
@@ -73,6 +79,18 @@ function parseMessageEnvelope(data: unknown): Message {
   }
 
   return parsed.data.message;
+}
+
+export function parseWSTicketResponse(data: unknown): string {
+  const parsed = WSTicketResponseSchema.safeParse(data);
+  if (!parsed.success) {
+    throw new ApiError(
+      "invalid_response",
+      "The WebSocket ticket service returned an invalid response.",
+    );
+  }
+
+  return parsed.data.ticket;
 }
 
 function compareMessagesAsc(a: Message, b: Message): number {
@@ -289,6 +307,26 @@ export const roomApi: RoomGateway = {
       return parseMessageEnvelope(data);
     } catch (cause) {
       throw toApiError(cause, "Could not start AI response.");
+    }
+  },
+
+  async requestWSTicket(
+    threadId: ThreadId,
+    abortSignal?: AbortSignal,
+  ): Promise<string> {
+    try {
+      const { data } = await api.post<unknown>(
+        `/threads/${encodeURIComponent(threadId)}/ws-ticket`,
+        undefined,
+        { signal: abortSignal },
+      );
+      return parseWSTicketResponse(data);
+    } catch (cause) {
+      if (axios.isCancel(cause)) {
+        throw cause;
+      }
+
+      throw toApiError(cause, "Could not authorize live connection.");
     }
   },
 };

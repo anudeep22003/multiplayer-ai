@@ -499,3 +499,97 @@ func TestServiceTriggerAI(t *testing.T) {
 		}
 	})
 }
+
+type stubTicketSigner struct {
+	mintFn func(userID, threadID string) (ws.IssuedTicket, error)
+}
+
+func (s *stubTicketSigner) Mint(userID, threadID string) (ws.IssuedTicket, error) {
+	return s.mintFn(userID, threadID)
+}
+
+func TestServiceIssueWSTicket(t *testing.T) {
+	now := time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
+
+	t.Run("returns ErrWSTicketsUnavailable when signer is nil", func(t *testing.T) {
+		svc := NewService(&stubStore{}, ws.NewNoopBroadcaster(), &spyEnqueuer{})
+		if _, err := svc.IssueWSTicket(context.Background(), "t-1", "u-1"); !errors.Is(err, ErrWSTicketsUnavailable) {
+			t.Fatalf("IssueWSTicket() err = %v, want ErrWSTicketsUnavailable", err)
+		}
+	})
+
+	t.Run("returns ErrForbidden when caller is not a thread participant", func(t *testing.T) {
+		mintCalled := false
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return false, nil
+			},
+		}
+		signer := &stubTicketSigner{
+			mintFn: func(string, string) (ws.IssuedTicket, error) {
+				mintCalled = true
+				return ws.IssuedTicket{}, nil
+			},
+		}
+
+		svc := NewService(store, ws.NewNoopBroadcaster(), &spyEnqueuer{}).WithTicketSigner(signer)
+		if _, err := svc.IssueWSTicket(context.Background(), "t-1", "outsider"); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("IssueWSTicket() err = %v, want ErrForbidden", err)
+		}
+		if mintCalled {
+			t.Fatal("Mint should not be called for non-participant")
+		}
+	})
+
+	t.Run("propagates participant lookup and signer errors", func(t *testing.T) {
+		wantErr := errors.New("db down")
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return false, wantErr
+			},
+		}
+		svc := NewService(store, ws.NewNoopBroadcaster(), &spyEnqueuer{}).WithTicketSigner(&stubTicketSigner{})
+		if _, err := svc.IssueWSTicket(context.Background(), "t-1", "u-1"); !errors.Is(err, wantErr) {
+			t.Fatalf("IssueWSTicket() err = %v, want %v", err, wantErr)
+		}
+
+		signErr := errors.New("bad uuid")
+		store.isParticipantFn = func(context.Context, string, string) (bool, error) { return true, nil }
+		svc = NewService(store, ws.NewNoopBroadcaster(), &spyEnqueuer{}).WithTicketSigner(&stubTicketSigner{
+			mintFn: func(string, string) (ws.IssuedTicket, error) {
+				return ws.IssuedTicket{}, signErr
+			},
+		})
+		if _, err := svc.IssueWSTicket(context.Background(), "t-1", "u-1"); !errors.Is(err, signErr) {
+			t.Fatalf("IssueWSTicket() signer err = %v, want %v", err, signErr)
+		}
+	})
+
+	t.Run("mints ticket for verified thread participant", func(t *testing.T) {
+		var gotUser, gotThread string
+		want := ws.IssuedTicket{Token: "v1.payload.sig", ExpiresAt: now.Add(30 * time.Second)}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+		}
+		signer := &stubTicketSigner{
+			mintFn: func(userID, threadID string) (ws.IssuedTicket, error) {
+				gotUser, gotThread = userID, threadID
+				return want, nil
+			},
+		}
+
+		svc := NewService(store, ws.NewNoopBroadcaster(), &spyEnqueuer{}).WithTicketSigner(signer)
+		got, err := svc.IssueWSTicket(context.Background(), "t-1", "u-1")
+		if err != nil {
+			t.Fatalf("IssueWSTicket() error = %v", err)
+		}
+		if gotUser != "u-1" || gotThread != "t-1" {
+			t.Fatalf("Mint called with (%q, %q), want (u-1, t-1)", gotUser, gotThread)
+		}
+		if got.Token != want.Token || !got.ExpiresAt.Equal(want.ExpiresAt) {
+			t.Fatalf("IssueWSTicket() = %+v, want %+v", got, want)
+		}
+	})
+}
