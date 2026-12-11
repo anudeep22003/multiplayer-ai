@@ -149,6 +149,13 @@ function wrapBrowserWebSocket(ws: WebSocket): WebSocketLike {
   return adapter;
 }
 
+/**
+ * Classifies ticket errors that cannot recover via automatic reconnect backoff.
+ *
+ * Transient errors (network drops, 5xx/503) trigger exponential-backoff retries,
+ * whereas auth/membership/validation failures (`401`/`403`/`400`) are terminal
+ * and settle immediately into `"disconnected"` to avoid pointless retry loops.
+ */
 function isTerminalTicketError(cause: unknown): boolean {
   if (!(cause instanceof ApiError)) {
     return false;
