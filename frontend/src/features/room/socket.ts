@@ -285,6 +285,19 @@ export function createThreadSocketGateway(
         }, delayMs);
       }
 
+      /**
+       * Requests a fresh WS ticket and opens a new WebSocket connection.
+       *
+       * Concurrency / staleness guards across the `await requestTicket(...)` boundary:
+       * - `attemptSeq` captures this invocation's generation from `openAttemptSeq`.
+       *   If `close()` or a newer `reconnect()`/`openSocket()` runs while the ticket
+       *   request is in flight, `openAttemptSeq` advances and this call exits early
+       *   without opening a zombie socket or scheduling a duplicate retry.
+       * - `ticketAbort` is this invocation's local `AbortController`, stored in the
+       *   shared `activeTicketAbort` slot so `close()`/`reconnect()` can cancel it.
+       *   In `finally`, we only clear `activeTicketAbort` if it still points to our
+       *   own `ticketAbort` so a superseded attempt never wipes a newer attempt's controller.
+       */
       async function openSocket() {
         if (closedByClient) {
           return;
@@ -304,9 +317,6 @@ export function createThreadSocketGateway(
         try {
           ticket = await requestTicket(params.threadId, ticketAbort.signal);
         } catch (cause) {
-          if (activeTicketAbort === ticketAbort) {
-            activeTicketAbort = null;
-          }
           if (closedByClient || attemptSeq !== openAttemptSeq) {
             return;
           }
@@ -320,11 +330,12 @@ export function createThreadSocketGateway(
 
           scheduleReconnectOrDisconnect();
           return;
+        } finally {
+          if (activeTicketAbort === ticketAbort) {
+            activeTicketAbort = null;
+          }
         }
 
-        if (activeTicketAbort === ticketAbort) {
-          activeTicketAbort = null;
-        }
         if (closedByClient || attemptSeq !== openAttemptSeq) {
           return;
         }
@@ -338,6 +349,10 @@ export function createThreadSocketGateway(
           return;
         }
 
+        // `activeSocket` is the mutable pointer to whichever socket is currently live,
+        // while `socket` is this call's immutable local reference to the same instance.
+        // Callbacks attach to `socket` (non-null) and check `activeSocket !== socket`
+        // so any late queued event from a closed or replaced socket safely no-ops.
         activeSocket = socket;
 
         socket.onopen = () => {
