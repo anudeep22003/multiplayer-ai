@@ -13,6 +13,7 @@ import (
 	"github.com/anudeep22003/multiplayer-ai/internal"
 	"github.com/anudeep22003/multiplayer-ai/internal/ai"
 	"github.com/anudeep22003/multiplayer-ai/internal/app"
+	internalauth "github.com/anudeep22003/multiplayer-ai/internal/auth"
 	"github.com/anudeep22003/multiplayer-ai/internal/postgres"
 	"github.com/anudeep22003/multiplayer-ai/internal/server"
 	"github.com/anudeep22003/multiplayer-ai/internal/threads"
@@ -23,6 +24,7 @@ import (
 type config struct {
 	internal.DBConfig
 	internal.ServerConfig
+	internal.JWTAuthConfig
 	WSTicketSecret string        `env:"WS_TICKET_SECRET"`
 	WSTicketTTL    time.Duration `env:"WS_TICKET_TTL" envDefault:"30s"`
 }
@@ -46,6 +48,12 @@ func main() {
 	}
 	defer pool.Close()
 
+	identityExtractor, err := internalauth.NewJWKSExtractor(ctx, cfg.JWTAuthConfig)
+	if err != nil {
+		log.Fatalf("init jwt verifier: %v", err)
+	}
+	defer identityExtractor.Close()
+
 	broadcaster := ws.NewNoopBroadcaster()
 	aiEnqueuer := ai.NewNoopEnqueuer()
 	var ticketSigner threads.WSTicketSigner
@@ -57,10 +65,11 @@ func main() {
 		ticketSigner = signer
 	}
 	handler := app.NewHandler(app.HandlerDeps{
-		Pool:         pool,
-		Broadcaster:  broadcaster,
-		AIEnqueuer:   aiEnqueuer,
-		TicketSigner: ticketSigner,
+		Pool:              pool,
+		Broadcaster:       broadcaster,
+		AIEnqueuer:        aiEnqueuer,
+		TicketSigner:      ticketSigner,
+		IdentityExtractor: identityExtractor,
 	})
 	srv := server.New(cfg.ServerConfig, handler)
 

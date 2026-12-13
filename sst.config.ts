@@ -19,6 +19,8 @@ export default $config({
     const databaseUrl = new sst.Secret("DatabaseUrl");
     const openaiApiKey = new sst.Secret("OpenaiApiKey");
     const wsTicketSecret = new sst.Secret("WsTicketSecret");
+    const supabaseUrl = new sst.Secret("SupabaseUrl");
+    const supabaseAnonKey = new sst.Secret("SupabaseAnonKey");
     const aiModel = "gpt-5-mini";
 
     // Ephemeral Websocker Connection Registry
@@ -156,13 +158,36 @@ export default $config({
           : {
             allowOrigins: ["*"],
             allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-            allowHeaders: ["Content-Type", "Authorization", "X-Dev-User-Id"],
+            allowHeaders: ["Content-Type", "Authorization"],
           },
     });
-    // Register explicit methods instead of `ANY /{proxy+}` so API Gateway HTTP API (v2)
-    // handles CORS preflight OPTIONS natively at the edge without invoking Lambda.
+
+    const supabaseIssuer = supabaseUrl.value.apply(
+      (url) => `${url.replace(/\/+$/, "")}/auth/v1`,
+    );
+
+    const jwtAuthorizer = httpApi.addAuthorizer({
+      name: "supabaseJwt",
+      jwt: {
+        issuer: supabaseIssuer,
+        audiences: ["authenticated"],
+      },
+    });
+
+    const jwtAuth = { auth: { jwt: { authorizer: jwtAuthorizer.id } } };
+
+    // Public health and readiness probes (no JWT required).
+    for (const path of ["/health", "/healthz", "/ready", "/readyz"]) {
+      httpApi.route(`GET ${path}`, apiHandler.arn);
+    }
+
+    // Authenticated profile and thread routes (explicit methods keep CORS OPTIONS preflight at the edge).
+    httpApi.route("GET /me", apiHandler.arn, jwtAuth);
+    httpApi.route("PUT /me", apiHandler.arn, jwtAuth);
+    httpApi.route("GET /threads", apiHandler.arn, jwtAuth);
+    httpApi.route("POST /threads", apiHandler.arn, jwtAuth);
     for (const method of ["GET", "POST", "PUT", "DELETE"]) {
-      httpApi.route(`${method} /{proxy+}`, apiHandler.arn);
+      httpApi.route(`${method} /threads/{proxy+}`, apiHandler.arn, jwtAuth);
     }
 
     const staticSite = new sst.aws.StaticSite("Web", {
@@ -174,6 +199,8 @@ export default $config({
       environment: {
         VITE_API_URL: httpApi.url,
         VITE_WS_URL: wsApi.url,
+        VITE_SUPABASE_URL: supabaseUrl.value,
+        VITE_SUPABASE_ANON_KEY: supabaseAnonKey.value,
       },
     })
 

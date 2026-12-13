@@ -322,7 +322,7 @@ func TestWorkerPostgresIntegration(t *testing.T) {
 
 	queries := db.New(pool)
 	suffix := time.Now().UnixNano()
-	user, err := queries.UpsertUser(t.Context(), fmt.Sprintf("worker_alice_%d", suffix))
+	user, err := queries.CreateUser(t.Context(), fmt.Sprintf("worker_alice_%d", suffix))
 	if err != nil {
 		t.Fatal(err)
 	}

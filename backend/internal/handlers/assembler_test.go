@@ -24,7 +24,7 @@ func TestAssemble(t *testing.T) {
 
 	mux := handlers.Assemble(
 		handlers.RouteGroup{Prefix: "", Handler: health.NewMux(nil)},
-		handlers.RouteGroup{Prefix: "/auth", Handler: auth.NewMux(nil)},
+		handlers.RouteGroup{Prefix: "/me", Handler: auth.NewMux(nil)},
 		handlers.RouteGroup{Prefix: "v1/", Handler: pingMux},
 	)
 
@@ -41,15 +41,15 @@ func TestAssemble(t *testing.T) {
 			wantStatus: http.StatusOK,
 		},
 		{
-			name:       "auth prefix routes to auth mux",
-			method:     http.MethodPost,
-			target:     "/auth/login",
-			wantStatus: http.StatusBadRequest,
+			name:       "me prefix routes to auth mux",
+			method:     http.MethodGet,
+			target:     "/me",
+			wantStatus: http.StatusUnauthorized,
 		},
 		{
-			name:       "auth prefix enforces method from sub-mux",
-			method:     http.MethodGet,
-			target:     "/auth/login",
+			name:       "me prefix enforces method from sub-mux",
+			method:     http.MethodPost,
+			target:     "/me",
 			wantStatus: http.StatusMethodNotAllowed,
 		},
 		{

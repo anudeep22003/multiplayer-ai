@@ -1,43 +1,146 @@
-import { Navigate, Route, Routes, useNavigate } from "react-router";
+import { useCallback, useEffect } from "react";
+import {
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router";
+import type { ProfileGateway } from "@/api/profile";
 import { useAppEventBus } from "@/app/AppRuntimeContext";
 import { AppShell } from "@/app/AppShell";
 import { WorkspaceEmptyPane } from "@/app/WorkspaceEmptyPane";
-import { LoginForm } from "@/features/login/LoginForm";
-import { useLogin } from "@/features/login/useLogin";
+import type { AuthProvider, Session } from "@/auth/contracts";
+import { consumeReturnTo, saveReturnTo } from "@/auth/returnTo";
+import type { JoinGateway } from "@/features/join/contracts";
+import type { LobbyGateway } from "@/features/lobby/contracts";
+import { CompleteProfileForm } from "@/features/login/CompleteProfileForm";
+import { GoogleSignInCard } from "@/features/login/GoogleSignInCard";
+import { useAuthSession } from "@/features/login/useAuthSession";
 import { RoomPage } from "@/features/room/RoomPage";
 
-export function App() {
-  const { state, handleLogin, handleLogout, clearLoginError } = useLogin();
+export interface AppProps {
+  readonly authProvider: AuthProvider;
+  readonly profileGateway?: ProfileGateway;
+  readonly lobbyGateway?: LobbyGateway;
+  readonly joinGateway?: JoinGateway;
+  readonly onSessionChange?: (session: Session | null) => void;
+}
+
+export function App({
+  authProvider,
+  profileGateway,
+  lobbyGateway,
+  joinGateway,
+  onSessionChange,
+}: AppProps) {
   const eventBus = useAppEventBus();
+  const location = useLocation();
   const navigate = useNavigate();
 
-  function handleLogoutAndReset() {
-    handleLogout();
-    // Emit `session.signed_out` so runtime clears server caches, and return to `/`
-    // so a subsequent user signing in never inherits a previous user's route.
+  const handleSignedOut = useCallback(() => {
+    // Clear server caches and return to `/` so a subsequent user never inherits a prior route.
     eventBus.emit({ type: "session.signed_out" });
     navigate("/", { replace: true });
+  }, [eventBus, navigate]);
+
+  const {
+    state,
+    signInWithGoogle,
+    completeProfile,
+    signOut,
+    handleSessionExpired,
+    clearError,
+  } = useAuthSession({
+    authProvider,
+    profileGateway,
+    onSessionChange,
+    onSignedOut: handleSignedOut,
+  });
+
+  useEffect(() => {
+    return eventBus.on("session.expired", () => {
+      void handleSessionExpired();
+    });
+  }, [eventBus, handleSessionExpired]);
+
+  useEffect(() => {
+    if (state.status !== "authenticated") {
+      return;
+    }
+
+    const returnTo = consumeReturnTo();
+    if (returnTo) {
+      navigate(returnTo, { replace: true });
+      return;
+    }
+
+    const params = new URLSearchParams(location.search);
+    if (params.has("code")) {
+      params.delete("code");
+      const nextSearch = params.toString();
+      navigate(
+        {
+          pathname: location.pathname,
+          search: nextSearch ? `?${nextSearch}` : "",
+        },
+        { replace: true },
+      );
+    }
+  }, [location.pathname, location.search, navigate, state.status]);
+
+  function handleStartGoogleSignIn() {
+    const params = new URLSearchParams(location.search);
+    if (!params.has("code")) {
+      saveReturnTo(`${location.pathname}${location.search}`);
+    }
+
+    void signInWithGoogle();
   }
 
-  // Render the login gate without mutating the URL so invite deep links (`/?jt=<token>`)
-  // or thread URLs (`/t/:threadId`) survive login automatically.
-  if (state.status !== "signedIn") {
-    const error = state.status === "failed" ? state.error : undefined;
+  function handleLogout() {
+    void signOut();
+  }
+
+  if (state.status === "bootstrapping") {
+    return (
+      <main className="grid min-h-svh place-items-center bg-muted/40 p-5">
+        <p className="text-sm text-muted-foreground">Loading session…</p>
+      </main>
+    );
+  }
+
+  if (state.status === "unauthenticated" || state.status === "signingIn") {
+    const error = state.status === "unauthenticated" ? state.error : undefined;
 
     return (
       <main className="grid min-h-svh place-items-center bg-muted/40 p-5">
-        <section className="w-full max-w-sm space-y-6 rounded-xl border bg-card p-7 text-card-foreground shadow-xs">
-          <LoginForm
-            loading={state.status === "submitting"}
-            onLogin={handleLogin}
-            onEdit={clearLoginError}
+        <section className="w-full max-w-sm rounded-xl border bg-card p-7 text-card-foreground shadow-xs">
+          <GoogleSignInCard
+            loading={state.status === "signingIn"}
+            error={error}
+            onSignInWithGoogle={handleStartGoogleSignIn}
           />
+        </section>
+      </main>
+    );
+  }
 
-          {error && (
-            <p role="alert" className="text-sm text-destructive">
-              {error}
-            </p>
-          )}
+  if (state.status === "needsProfile") {
+    return (
+      <main className="grid min-h-svh place-items-center bg-muted/40 p-5">
+        <section className="w-full max-w-sm rounded-xl border bg-card p-7 text-card-foreground shadow-xs">
+          <CompleteProfileForm
+            key={state.suggestedUsername}
+            defaultUsername={state.suggestedUsername}
+            submitting={state.submitting}
+            error={state.error}
+            onSubmit={(username) => {
+              void completeProfile(username);
+            }}
+            onEdit={clearError}
+            onSignOut={handleLogout}
+          />
         </section>
       </main>
     );
@@ -47,7 +150,12 @@ export function App() {
     <Routes>
       <Route
         element={
-          <AppShell session={state.session} onLogout={handleLogoutAndReset} />
+          <AppShell
+            session={state.session}
+            onLogout={handleLogout}
+            lobbyGateway={lobbyGateway}
+            joinGateway={joinGateway}
+          />
         }
       >
         <Route index element={<WorkspaceEmptyPane />} />
