@@ -33,7 +33,7 @@ type CreateUserIdentityParams struct {
 	Provider string
 	Subject  string
 	UserID   string
-	Metadata []byte
+	Metadata string
 }
 
 func (q *Queries) CreateUserIdentity(ctx context.Context, arg CreateUserIdentityParams) (string, error) {
@@ -76,7 +76,7 @@ WHERE provider = $1 AND subject = $2
 type UpdateUserIdentityMetadataParams struct {
 	Provider string
 	Subject  string
-	Metadata []byte
+	Metadata string
 }
 
 func (q *Queries) UpdateUserIdentityMetadata(ctx context.Context, arg UpdateUserIdentityMetadataParams) error {

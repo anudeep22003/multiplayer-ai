@@ -31,3 +31,6 @@ sql:
               type: "string"
               pointer: true
             nullable: true
+          - db_type: "jsonb"
+            go_type: "string"
+            nullable: false

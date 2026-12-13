@@ -48,7 +48,7 @@ type UserIdentity struct {
 	Provider  string
 	Subject   string
 	UserID    string
-	Metadata  []byte
+	Metadata  string
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
