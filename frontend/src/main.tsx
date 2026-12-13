@@ -4,14 +4,21 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
 import "@/index.css";
 import { App } from "@/App";
+import { configureApiAuth } from "@/api/client";
 import { AppRuntimeProvider } from "@/app/AppRuntimeContext";
 import { createAppRuntime } from "@/app/runtime";
-import { readSession } from "@/features/login/session";
+import { createSupabaseAuthProvider } from "@/auth/supabaseAuth";
+import type { UserId } from "@/domain/thread";
 import { ThemeProvider } from "@/features/theme/theme-provider";
 
-// Create the app runtime once at module scope so React re-renders never reset
-// TanStack Query cache or re-register central EventBus subscriptions.
-const runtime = createAppRuntime(() => readSession()?.userId ?? null);
+const authProvider = createSupabaseAuthProvider();
+configureApiAuth({
+  getAccessToken: () => authProvider.getAccessToken(),
+});
+
+// Track canonical active userId in memory so createAppRuntime stays decoupled from localStorage.
+let activeUserId: UserId | null = null;
+const runtime = createAppRuntime(() => activeUserId);
 
 const rootElement = document.getElementById("root");
 if (!rootElement) {
@@ -24,7 +31,12 @@ createRoot(rootElement).render(
       <AppRuntimeProvider eventBus={runtime.eventBus}>
         <QueryClientProvider client={runtime.queryClient}>
           <BrowserRouter>
-            <App />
+            <App
+              authProvider={authProvider}
+              onSessionChange={(session) => {
+                activeUserId = session?.userId ?? null;
+              }}
+            />
           </BrowserRouter>
         </QueryClientProvider>
       </AppRuntimeProvider>
