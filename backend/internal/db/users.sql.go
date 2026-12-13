@@ -9,6 +9,100 @@ import (
 	"context"
 )
 
+const createUser = `-- name: CreateUser :one
+INSERT INTO users (username)
+VALUES ($1)
+RETURNING id, username, created_at
+`
+
+func (q *Queries) CreateUser(ctx context.Context, username string) (User, error) {
+	row := q.db.QueryRow(ctx, createUser, username)
+	var i User
+	err := row.Scan(&i.ID, &i.Username, &i.CreatedAt)
+	return i, err
+}
+
+const createUserIdentity = `-- name: CreateUserIdentity :one
+INSERT INTO user_identities (provider, subject, user_id, metadata)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (provider, subject) DO NOTHING
+RETURNING user_id
+`
+
+type CreateUserIdentityParams struct {
+	Provider string
+	Subject  string
+	UserID   string
+	Metadata []byte
+}
+
+func (q *Queries) CreateUserIdentity(ctx context.Context, arg CreateUserIdentityParams) (string, error) {
+	row := q.db.QueryRow(ctx, createUserIdentity,
+		arg.Provider,
+		arg.Subject,
+		arg.UserID,
+		arg.Metadata,
+	)
+	var user_id string
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
+const getUserByIdentity = `-- name: GetUserByIdentity :one
+SELECT u.id, u.username, u.created_at
+FROM user_identities ui
+JOIN users u ON u.id = ui.user_id
+WHERE ui.provider = $1 AND ui.subject = $2
+`
+
+type GetUserByIdentityParams struct {
+	Provider string
+	Subject  string
+}
+
+func (q *Queries) GetUserByIdentity(ctx context.Context, arg GetUserByIdentityParams) (User, error) {
+	row := q.db.QueryRow(ctx, getUserByIdentity, arg.Provider, arg.Subject)
+	var i User
+	err := row.Scan(&i.ID, &i.Username, &i.CreatedAt)
+	return i, err
+}
+
+const updateUserIdentityMetadata = `-- name: UpdateUserIdentityMetadata :exec
+UPDATE user_identities
+SET metadata = $3, updated_at = NOW()
+WHERE provider = $1 AND subject = $2
+`
+
+type UpdateUserIdentityMetadataParams struct {
+	Provider string
+	Subject  string
+	Metadata []byte
+}
+
+func (q *Queries) UpdateUserIdentityMetadata(ctx context.Context, arg UpdateUserIdentityMetadataParams) error {
+	_, err := q.db.Exec(ctx, updateUserIdentityMetadata, arg.Provider, arg.Subject, arg.Metadata)
+	return err
+}
+
+const updateUsername = `-- name: UpdateUsername :one
+UPDATE users
+SET username = $2
+WHERE id = $1
+RETURNING id, username, created_at
+`
+
+type UpdateUsernameParams struct {
+	ID       string
+	Username string
+}
+
+func (q *Queries) UpdateUsername(ctx context.Context, arg UpdateUsernameParams) (User, error) {
+	row := q.db.QueryRow(ctx, updateUsername, arg.ID, arg.Username)
+	var i User
+	err := row.Scan(&i.ID, &i.Username, &i.CreatedAt)
+	return i, err
+}
+
 const upsertUser = `-- name: UpsertUser :one
 INSERT INTO users (username) VALUES ($1)
 ON CONFLICT (username) DO UPDATE SET username = EXCLUDED.username

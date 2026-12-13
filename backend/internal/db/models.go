@@ -43,3 +43,12 @@ type User struct {
 	Username  string
 	CreatedAt time.Time
 }
+
+type UserIdentity struct {
+	Provider  string
+	Subject   string
+	UserID    string
+	Metadata  []byte
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
