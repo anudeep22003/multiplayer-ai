@@ -181,4 +181,46 @@ func TestLoadConfig(t *testing.T) {
 			t.Errorf("WSTicketTTL override = %v, want 45s", overrideCfg.WSTicketTTL)
 		}
 	})
+
+	t.Run("JWTAuthConfig requires AUTH_ISSUER and defaults audience to authenticated", func(t *testing.T) {
+		t.Setenv("AUTH_ISSUER", "")
+		t.Setenv("AUTH_JWKS_URL", "")
+		t.Setenv("AUTH_AUDIENCE", "")
+
+		if _, err := LoadConfig[JWTAuthConfig](); err == nil {
+			t.Fatal("expected error when AUTH_ISSUER is empty, got nil")
+		}
+
+		wantIssuer := "https://example.supabase.co/auth/v1"
+		t.Setenv("AUTH_ISSUER", wantIssuer)
+
+		cfg, err := LoadConfig[JWTAuthConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[JWTAuthConfig]() unexpected error: %v", err)
+		}
+		if cfg.AuthIssuer != wantIssuer {
+			t.Errorf("AuthIssuer = %q, want %q", cfg.AuthIssuer, wantIssuer)
+		}
+		if cfg.AuthJWKSURL != "" {
+			t.Errorf("AuthJWKSURL = %q, want empty", cfg.AuthJWKSURL)
+		}
+		if cfg.AuthAudience != "authenticated" {
+			t.Errorf("AuthAudience = %q, want %q", cfg.AuthAudience, "authenticated")
+		}
+
+		wantJWKS := "https://example.supabase.co/auth/v1/.well-known/jwks.json"
+		t.Setenv("AUTH_JWKS_URL", wantJWKS)
+		t.Setenv("AUTH_AUDIENCE", "custom-aud")
+
+		overrideCfg, err := LoadConfig[JWTAuthConfig]()
+		if err != nil {
+			t.Fatalf("LoadConfig[JWTAuthConfig]() override error: %v", err)
+		}
+		if overrideCfg.AuthJWKSURL != wantJWKS {
+			t.Errorf("AuthJWKSURL override = %q, want %q", overrideCfg.AuthJWKSURL, wantJWKS)
+		}
+		if overrideCfg.AuthAudience != "custom-aud" {
+			t.Errorf("AuthAudience override = %q, want %q", overrideCfg.AuthAudience, "custom-aud")
+		}
+	})
 }

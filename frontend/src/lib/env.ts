@@ -1,7 +1,7 @@
-type EnvKey = "VITE_API_URL" | "VITE_WS_URL";
+type UrlEnvKey = "VITE_API_URL" | "VITE_WS_URL" | "VITE_SUPABASE_URL";
 
 function requireUrlEnv(
-  key: EnvKey,
+  key: UrlEnvKey,
   allowedProtocols: readonly string[],
 ): string {
   const raw = import.meta.env[key]?.trim();
@@ -36,3 +36,24 @@ export const env = {
   VITE_API_URL,
   VITE_WS_URL,
 } as const;
+
+export interface SupabaseEnv {
+  readonly url: string;
+  readonly anonKey: string;
+}
+
+/**
+ * Lazily validates Supabase environment variables when constructing the real
+ * auth provider at app startup so tests injecting fakes do not require them.
+ */
+export function getSupabaseEnv(): SupabaseEnv {
+  const url = requireUrlEnv("VITE_SUPABASE_URL", ["http:", "https:"]);
+  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
+  if (!anonKey) {
+    throw new Error(
+      "Missing required environment variable: VITE_SUPABASE_ANON_KEY. Copy .env.example to .env.local and configure it.",
+    );
+  }
+
+  return { url, anonKey };
+}

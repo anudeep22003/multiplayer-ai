@@ -16,8 +16,8 @@ Here are some goals:
 
 ## Backend architecture
 
-The serverless backend accepts HTTP requests, queues AI replies in SQS, and streams updates over WebSockets to clients in the same thread. See the [backend README](backend/README.md) for the AWS resource map and sequence diagrams covering connection setup, message posting, and AI streaming.
+The serverless backend verifies Supabase JWTs at the API Gateway edge, maps external identities onto canonical internal users, queues AI replies in SQS, and streams updates over WebSockets to clients in the same thread. See the [backend README](backend/README.md) for the AWS resource map, auth architecture, and sequence diagrams covering identity onboarding, connection setup, message posting, and AI streaming.
 
 ## Frontend architecture
 
-The [frontend README](frontend/README.md#architecture) traces a live update from a server event through the client cache and selectors to the React view.
+The [frontend README](frontend/README.md#architecture) traces a live update from a server event through the client cache and selectors to the React view, and documents the Google Sign-In state machine, auth component boundaries, and reactive `401` token refresh flow.

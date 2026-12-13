@@ -2,16 +2,16 @@
  * Infrastructure layer — domain-free HTTP client and normalized API error boundary.
  *
  * Abstraction purpose:
- * - Centralizes Axios configuration and deferred dev-auth header injection in one
- *   module so features never configure HTTP clients or read session headers directly.
+ * - Centralizes Axios configuration, dependency-injected Bearer token injection,
+ *   and single-flight reactive `401` token refresh + retry-once handling so features
+ *   never configure HTTP clients or interact with auth SDKs directly.
  * - Normalizes Axios/network failures into a typed `ApiError` union so feature models
  *   can branch on domain-meaningful error codes without importing Axios.
  *
  * Deliberately domain-free: knows nothing about threads, users, or messages.
  */
 
-import axios, { isAxiosError } from "axios";
-import { readSession } from "@/features/login/session";
+import axios, { type InternalAxiosRequestConfig, isAxiosError } from "axios";
 import { VITE_API_URL } from "@/lib/env";
 
 export type ApiErrorCode =
@@ -45,18 +45,87 @@ export class ApiError extends Error {
   }
 }
 
+export interface ApiAuthConfig {
+  readonly getAccessToken: () => Promise<string | null>;
+  readonly refreshAccessToken?: () => Promise<string | null>;
+  readonly onUnauthorized?: () => void;
+}
+
+interface RetryableRequestConfig extends InternalAxiosRequestConfig {
+  _authRetried?: boolean;
+}
+
+let authConfig: ApiAuthConfig | null = null;
+let inFlightRefresh: Promise<string | null> | null = null;
+
+/** Wires the async access-token provider at app startup (`main.tsx`) without coupling `api/` to any auth SDK. */
+export function configureApiAuth(config: ApiAuthConfig | null): void {
+  authConfig = config;
+  inFlightRefresh = null;
+}
+
+function coalesceRefresh(
+  refreshFn: () => Promise<string | null>,
+): Promise<string | null> {
+  if (!inFlightRefresh) {
+    inFlightRefresh = Promise.resolve()
+      .then(() => refreshFn())
+      .catch(() => null)
+      .finally(() => {
+        inFlightRefresh = null;
+      });
+  }
+
+  return inFlightRefresh;
+}
+
 export const api = axios.create({ baseURL: VITE_API_URL });
 
-// Read session dynamically per request (rather than once at startup) so login/logout
-// immediately updates outgoing headers. Swapped for a Supabase JWT header in Step 6.
-api.interceptors.request.use((request) => {
-  const session = readSession();
-  if (session) {
-    request.headers.set("X-Dev-User-Id", session.userId);
+api.interceptors.request.use(async (request) => {
+  const retryable = request as RetryableRequestConfig;
+  if (retryable._authRetried) {
+    return request;
+  }
+
+  const token = authConfig ? await authConfig.getAccessToken() : null;
+  if (token) {
+    request.headers.set("Authorization", `Bearer ${token}`);
   }
 
   return request;
 });
+
+api.interceptors.response.use(
+  (response) => response,
+  async (error: unknown) => {
+    if (
+      !isAxiosError(error) ||
+      error.response?.status !== 401 ||
+      !error.config
+    ) {
+      throw error;
+    }
+
+    const originalRequest = error.config as RetryableRequestConfig;
+    const currentAuth = authConfig;
+
+    if (originalRequest._authRetried || !currentAuth?.refreshAccessToken) {
+      currentAuth?.onUnauthorized?.();
+      throw error;
+    }
+
+    originalRequest._authRetried = true;
+
+    const freshToken = await coalesceRefresh(currentAuth.refreshAccessToken);
+    if (!freshToken) {
+      currentAuth.onUnauthorized?.();
+      throw error;
+    }
+
+    originalRequest.headers.set("Authorization", `Bearer ${freshToken}`);
+    return api.request(originalRequest);
+  },
+);
 
 function statusToErrorCode(status: number): ApiErrorCode {
   switch (status) {

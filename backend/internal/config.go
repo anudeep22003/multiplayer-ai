@@ -41,6 +41,13 @@ type WSTicketConfig struct {
 	WSTicketTTL    time.Duration `env:"WS_TICKET_TTL" envDefault:"30s"`
 }
 
+// JWTAuthConfig holds OIDC/JWKS settings used to verify Bearer JWTs locally in cmd/server.
+type JWTAuthConfig struct {
+	AuthIssuer   string `env:"AUTH_ISSUER,notEmpty"`
+	AuthJWKSURL  string `env:"AUTH_JWKS_URL"`
+	AuthAudience string `env:"AUTH_AUDIENCE" envDefault:"authenticated"`
+}
+
 // AIModelConfig holds the canonical AI model name shared by binaries that create or run AI jobs.
 type AIModelConfig struct {
 	AIModel string `env:"AI_MODEL" envDefault:"gpt-5-mini"`

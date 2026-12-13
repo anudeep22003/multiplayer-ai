@@ -4,13 +4,13 @@ Clients send commands over HTTP and receive thread events over a WebSocket. Post
 
 ## Resource map
 
-SST declares eight primary backend resources in `us-east-2`. The AWS boundary below groups those resources. SST also wires up API routes and integrations, Lambda permissions and execution roles, log groups, and the SQS event source mapping. The `DatabaseUrl`, `OpenaiApiKey`, and `WsTicketSecret` SST secrets supply credentials and signing keys. [Infrastructure definition](../sst.config.ts)
+SST declares eight primary backend resources in `us-east-2`. The AWS boundary below groups those resources. SST also wires up API routes, the native `supabaseJwt` JWT authorizer, Lambda permissions and execution roles, log groups, and the SQS event source mapping. The `DatabaseUrl`, `OpenaiApiKey`, `WsTicketSecret`, `SupabaseUrl`, and `SupabaseAnonKey` SST secrets supply credentials, signing keys, and OIDC issuer config. [Infrastructure definition](../sst.config.ts)
 
 ```mermaid
 flowchart LR
     client["Client"]
     subgraph aws["AWS · us-east-2"]
-        http["API Gateway · HttpApi"]
+        http["API Gateway · HttpApi (JWT Authorizer)"]
         socket["API Gateway · WsApi"]
         api["Lambda · ApiHandler"]
         ws["Lambda · WsHandler"]
@@ -20,16 +20,18 @@ flowchart LR
         conns[("DynamoDB · wsConnections")]
     end
     subgraph external["External services"]
+        supaauth["Supabase Auth (JWKS)"]
         pg[("Supabase Postgres")]
         openai["OpenAI API"]
     end
 
-    client -->|HTTP requests| http --> api
+    client -->|HTTP requests with Bearer JWT| http --> api
+    http -.->|Verify JWT signature via JWKS| supaauth
     client <-->|Live connection| socket
     socket -->|Connection lifecycle| ws
     ws -->|Register or remove connection| conns
     ws -->|Check thread membership| pg
-    api -->|Read and write chat data| pg
+    api -->|Read and write chat and profile data| pg
     api -->|Enqueue AI reply| jobs
     jobs -->|One job per invocation| worker
     jobs -.->|Repeated delivery failures| dlq
@@ -41,7 +43,78 @@ flowchart LR
     worker -->|Push streamed reply| socket
 ```
 
-Postgres holds durable chat state, including thread membership, message history, and the active AI generation for each thread. DynamoDB holds temporary connection records. Its primary key lets a broadcaster look up recipients by thread, and its secondary index lets the disconnect handler find a record by connection ID. [Database schema](migrations/) · [Connection registry](internal/ws/dynamoStore.go)
+Postgres holds durable identity and chat state (`users`, `user_identities`, thread membership, message history, and the active AI generation lock for each thread). Deny-all Row Level Security is enabled on all five `public` tables so direct browser PostgREST access via Supabase's anon key is blocked while the Go services connect as the table-owning DB role and enforce authorization in Go. DynamoDB holds temporary connection records; its primary key lets a broadcaster look up recipients by thread, and its secondary index lets the disconnect handler find a record by connection ID. [Database schema](migrations/) · [Auth & RLS migration](migrations/004_auth_identities_and_rls.sql) · [Connection registry](internal/ws/dynamoStore.go)
+
+## Authentication and identity
+
+External auth principals are kept strictly decoupled from internal application data and AWS transport details. `public.users.id` (UUID) remains the sole foreign-key target across threads and messages, while `user_identities(provider, subject, user_id, metadata)` maps any OIDC issuer + subject (`N:1`) onto a canonical user.
+
+### Auth components and route boundaries
+
+```mermaid
+flowchart TD
+    subgraph edge["Transport entrypoints"]
+        apigw["AWS HttpApi JWT Authorizer"] --> cmdapi["cmd/api · apiGatewayIdentityExtractor"]
+        localhttp["Local HTTP (Bearer JWT)"] --> cmdsrv["cmd/server · wires JWKSExtractor"]
+        cmdsrv --> jwks["internal/auth · JWKSExtractor (OIDC JWKS)"]
+    end
+
+    cmdapi -->|"IdentityExtractor"| router["internal/app/router.go · Composition root"]
+    jwks -->|"IdentityExtractor"| router
+
+    router -->|"/health, /healthz, /ready, /readyz (public)"| health["handlers/health"]
+    router -->|"/me · RequireIdentity"| authmux["handlers/auth (GET /me, PUT /me)"]
+    router -->|"/threads/* · RequireIdentity -> ResolveUser"| threadsmux["handlers/threads (keys off users.id)"]
+
+    authmux -->|"ProfileStore"| store["internal/auth · PostgresProfileStore"]
+    router -->|"UserResolver"| store
+    store -->|"sqlc Queries + pgx.Tx"| db[("Postgres · users + user_identities (RLS)")]
+```
+
+- **Zero AWS types in `internal/` and zero Supabase SDK in Go:** `cmd/api` reads tamper-proof `iss` and `sub` from API Gateway v2's `requestContext.authorizer.jwt.claims` and extracts clean nested JSON metadata from the already-verified `Authorization: Bearer` payload (asserting `payload.sub == claims["sub"]`, since API Gateway flattens nested claims). `cmd/server` verifies asymmetric JWTs (`ES256`/`ES384`/`RS256`/`RS384`/`RS512`/`EdDSA`) directly against `<AUTH_ISSUER>/.well-known/jwks.json`.
+- **Two-step middleware:** `RequireIdentity` attaches a verified external `auth.Identity` (`401` on failure). `ResolveUser` resolves `(provider, subject)` to canonical `public.users.id` via `WithUserID` (`403` if onboarding has not provisioned a profile yet), leaving `handlers/threads/*`, `internal/threads/*`, `cmd/ws/*`, and `cmd/worker/*` completely untouched. [Identity & metadata](internal/auth/identity.go) · [JWKS verifier](internal/auth/jwks.go) · [Profile store](internal/auth/profile_store.go) · [Auth middleware](internal/handlers/auth_middleware.go) · [Router](internal/app/router.go)
+
+### Request verification and onboarding flow
+
+```mermaid
+sequenceDiagram
+    actor Client
+    participant Edge as API Gateway (HttpApi JWT Authorizer)
+    participant API as ApiHandler (RequireIdentity / ResolveUser)
+    participant PG as Postgres (users + user_identities)
+
+    alt Missing, expired, or tampered JWT
+        Client->>Edge: GET /me or /threads (invalid Bearer JWT)
+        Edge-->>Client: 401 Unauthorized (Lambda not invoked)
+    else First-time user onboarding
+        Client->>Edge: GET /me (valid Bearer JWT)
+        Edge->>API: Verified claims (iss, sub) + Bearer header
+        API->>PG: GetUserByIdentity(provider, subject)
+        PG-->>API: no rows
+        API-->>Client: 404 Not Found
+        Client->>Edge: PUT /me { username } (valid Bearer JWT)
+        Edge->>API: Verified claims (iss, sub) + sanitized metadata JSON
+        API->>PG: Tx: CreateUser + CreateUserIdentity (race-safe retry on conflict)
+        PG-->>API: Canonical { userId, username }
+        API-->>Client: 200 OK { userId, username }
+    else Returning user accessing threads
+        Client->>Edge: GET /threads (valid Bearer JWT)
+        Edge->>API: Verified claims (iss, sub)
+        API->>PG: ResolveUser -> GetUserByIdentity(provider, subject)
+        PG-->>API: Canonical public.users.id
+        API->>PG: Execute thread handler with UserIDFromContext
+        PG-->>API: Thread list
+        API-->>Client: 200 OK
+    else Authenticated caller before /me onboarding
+        Client->>Edge: GET /threads (valid Bearer JWT)
+        Edge->>API: Verified claims (iss, sub)
+        API->>PG: ResolveUser -> GetUserByIdentity(provider, subject)
+        PG-->>API: no rows
+        API-->>Client: 403 Forbidden (profile setup required)
+    end
+```
+
+`UpsertProfileForIdentity` runs inside a `pgx.Tx`; if two concurrent first-time requests race on `(provider, subject)`, `ON CONFLICT DO NOTHING` rolls back the uncommitted `users` row so no orphan row is left behind and retries once on the update path. [API Lambda entrypoint](cmd/api/main.go) · [Local server entrypoint](cmd/server/main.go) · [Profile handlers](internal/handlers/auth/handler.go)
 
 ## Connecting to a thread
 
