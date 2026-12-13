@@ -1,6 +1,10 @@
-import { AxiosError, AxiosHeaders } from "axios";
-import { describe, expect, it } from "vitest";
-import { ApiError, toApiError } from "./client";
+import {
+  AxiosError,
+  AxiosHeaders,
+  type InternalAxiosRequestConfig,
+} from "axios";
+import { afterEach, describe, expect, it } from "vitest";
+import { ApiError, api, configureApiAuth, toApiError } from "./client";
 
 function makeAxiosStatusError(status: number): AxiosError {
   const config = { headers: new AxiosHeaders() };
@@ -13,6 +17,52 @@ function makeAxiosStatusError(status: number): AxiosError {
     config,
   });
 }
+
+describe("api client auth header injection", () => {
+  afterEach(() => {
+    configureApiAuth(null);
+  });
+
+  it("attaches Authorization Bearer header when access token is present", async () => {
+    configureApiAuth({ getAccessToken: async () => "jwt-token-123" });
+
+    let capturedAuth: unknown;
+    await api.get("/me", {
+      adapter: async (config: InternalAxiosRequestConfig) => {
+        capturedAuth = config.headers.get("Authorization");
+        return {
+          data: { ok: true },
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config,
+        };
+      },
+    });
+
+    expect(capturedAuth).toBe("Bearer jwt-token-123");
+  });
+
+  it("omits Authorization header when token is null or auth is unconfigured", async () => {
+    configureApiAuth({ getAccessToken: async () => null });
+
+    let capturedAuth: unknown;
+    await api.get("/health", {
+      adapter: async (config: InternalAxiosRequestConfig) => {
+        capturedAuth = config.headers.get("Authorization");
+        return {
+          data: { ok: true },
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config,
+        };
+      },
+    });
+
+    expect(capturedAuth).toBeUndefined();
+  });
+});
 
 describe("api client error normalization", () => {
   it("returns an existing ApiError unchanged", () => {
