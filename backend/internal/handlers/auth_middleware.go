@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	internalauth "github.com/anudeep22003/multiplayer-ai/internal/auth"
@@ -40,6 +41,7 @@ func RequireIdentity(extractor IdentityExtractor) Middleware {
 					http.Error(w, errMsgUnauthorized, http.StatusUnauthorized)
 					return
 				}
+				slog.ErrorContext(r.Context(), "extract identity failed", "error", err)
 				http.Error(w, errMsgAuthFailed, http.StatusInternalServerError)
 				return
 			}
@@ -77,6 +79,7 @@ func ResolveUser(resolver UserResolver) Middleware {
 					http.Error(w, errMsgProfileRequired, http.StatusForbidden)
 					return
 				}
+				slog.ErrorContext(r.Context(), "resolve user failed", "provider", identity.Provider, "error", err)
 				http.Error(w, errMsgAuthFailed, http.StatusInternalServerError)
 				return
 			}

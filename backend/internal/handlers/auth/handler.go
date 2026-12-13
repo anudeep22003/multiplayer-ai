@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"unicode"
@@ -62,6 +63,7 @@ func (h *handler) getProfile(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, errMsgProfileNotFound, http.StatusNotFound)
 			return
 		}
+		slog.ErrorContext(r.Context(), "get profile failed", "provider", identity.Provider, "error", err)
 		http.Error(w, errMsgProfileLookupFailed, http.StatusInternalServerError)
 		return
 	}
@@ -102,6 +104,7 @@ func (h *handler) putProfile(w http.ResponseWriter, r *http.Request) {
 
 	profile, err := h.store.UpsertProfileForIdentity(r.Context(), identity, username)
 	if err != nil {
+		slog.ErrorContext(r.Context(), "upsert profile failed", "provider", identity.Provider, "error", err)
 		http.Error(w, errMsgProfileUpdateFailed, http.StatusInternalServerError)
 		return
 	}
