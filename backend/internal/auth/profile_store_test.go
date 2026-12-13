@@ -13,9 +13,10 @@ import (
 	"github.com/anudeep22003/multiplayer-ai/internal"
 	"github.com/anudeep22003/multiplayer-ai/internal/db"
 	"github.com/anudeep22003/multiplayer-ai/internal/postgres"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
-func TestNormalizeMetadataBytes(t *testing.T) {
+func TestNormalizeMetadataJSON(t *testing.T) {
 	cases := []struct {
 		name string
 		in   json.RawMessage
@@ -29,8 +30,18 @@ func TestNormalizeMetadataBytes(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := string(normalizeMetadataBytes(tc.in)); got != tc.want {
-				t.Errorf("normalizeMetadataBytes(%q) = %q, want %q", string(tc.in), got, tc.want)
+			got := normalizeMetadataJSON(tc.in)
+			if got != tc.want {
+				t.Errorf("normalizeMetadataJSON(%q) = %q, want %q", string(tc.in), got, tc.want)
+			}
+
+			// Verify pgx simple protocol (oid=0, TextFormatCode) encodes metadata as JSON text, not bytea hex.
+			encoded, err := pgtype.NewMap().Encode(0, pgtype.TextFormatCode, got, nil)
+			if err != nil {
+				t.Fatalf("pgtype simple-protocol encode error: %v", err)
+			}
+			if string(encoded) != tc.want {
+				t.Errorf("pgtype simple-protocol encoded = %q, want %q", string(encoded), tc.want)
 			}
 		})
 	}

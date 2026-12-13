@@ -53,11 +53,11 @@ func (s *PostgresProfileStore) GetProfileByIdentity(ctx context.Context, identit
 // request wins the (provider, subject) insert race, the transaction rolls back cleanly so no
 // orphan users row is left behind, and the operation retries once on the update path.
 func (s *PostgresProfileStore) UpsertProfileForIdentity(ctx context.Context, identity Identity, username string) (Profile, error) {
-	metadataBytes := normalizeMetadataBytes(identity.Metadata)
+	metadataJSON := normalizeMetadataJSON(identity.Metadata)
 
 	var lastErr error
 	for attempt := 0; attempt < maxIdentityUpsertAttempts; attempt++ {
-		profile, err := s.upsertOnce(ctx, identity, username, metadataBytes)
+		profile, err := s.upsertOnce(ctx, identity, username, metadataJSON)
 		if err == nil {
 			return profile, nil
 		}
@@ -74,7 +74,7 @@ func (s *PostgresProfileStore) upsertOnce(
 	ctx context.Context,
 	identity Identity,
 	username string,
-	metadataBytes []byte,
+	metadataJSON string,
 ) (Profile, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -100,7 +100,7 @@ func (s *PostgresProfileStore) upsertOnce(
 		if err := qtx.UpdateUserIdentityMetadata(ctx, db.UpdateUserIdentityMetadataParams{
 			Provider: identity.Provider,
 			Subject:  identity.Subject,
-			Metadata: metadataBytes,
+			Metadata: metadataJSON,
 		}); err != nil {
 			return Profile{}, fmt.Errorf("update identity metadata: %w", err)
 		}
@@ -128,7 +128,7 @@ func (s *PostgresProfileStore) upsertOnce(
 		Provider: identity.Provider,
 		Subject:  identity.Subject,
 		UserID:   created.ID,
-		Metadata: metadataBytes,
+		Metadata: metadataJSON,
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

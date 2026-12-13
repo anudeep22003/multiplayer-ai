@@ -123,9 +123,9 @@ func extractBearerToken(authHeader string) (string, bool) {
 	return token, true
 }
 
-func normalizeMetadataBytes(raw json.RawMessage) []byte {
+func normalizeMetadataJSON(raw json.RawMessage) string {
 	if len(raw) == 0 || !json.Valid(raw) {
-		return []byte(emptyJSONObject)
+		return emptyJSONObject
 	}
-	return []byte(raw)
+	return string(raw)
 }
