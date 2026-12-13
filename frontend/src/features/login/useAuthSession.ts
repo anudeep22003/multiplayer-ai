@@ -78,6 +78,13 @@ export function authSessionReducer(
       return { status: "authenticated", session: action.session };
 
     case "signed_out":
+      if (
+        action.error === undefined &&
+        state.status === "unauthenticated" &&
+        state.error !== undefined
+      ) {
+        return state;
+      }
       return { status: "unauthenticated", error: action.error };
 
     case "error.cleared":
@@ -98,11 +105,15 @@ export interface UseAuthSessionOptions {
   readonly onSignedOut?: () => void;
 }
 
+export const SESSION_EXPIRED_MESSAGE =
+  "Your session expired. Please sign in again.";
+
 export interface AuthSessionController {
   readonly state: AuthState;
   signInWithGoogle(redirectTo?: string): Promise<void>;
   completeProfile(rawUsername: string): Promise<void>;
   signOut(): Promise<void>;
+  handleSessionExpired(): Promise<void>;
   clearError(): void;
 }
 
@@ -278,6 +289,20 @@ export function useAuthSession({
     }
   }, [authProvider]);
 
+  const handleSessionExpired = useCallback(async () => {
+    generationRef.current += 1;
+
+    try {
+      await authProvider.signOut();
+    } catch {
+      // Ignore sign-out transport errors when the session is already invalid.
+    } finally {
+      onSessionChangeRef.current?.(null);
+      onSignedOutRef.current?.();
+      dispatch({ type: "signed_out", error: SESSION_EXPIRED_MESSAGE });
+    }
+  }, [authProvider]);
+
   const clearError = useCallback(() => {
     dispatch({ type: "error.cleared" });
   }, []);
@@ -287,6 +312,7 @@ export function useAuthSession({
     signInWithGoogle,
     completeProfile,
     signOut,
+    handleSessionExpired,
     clearError,
   };
 }

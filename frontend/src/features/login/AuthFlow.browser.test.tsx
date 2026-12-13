@@ -4,10 +4,16 @@
  */
 
 import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  AxiosError,
+  AxiosHeaders,
+  type InternalAxiosRequestConfig,
+} from "axios";
 import { MemoryRouter } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { App } from "@/App";
+import { api, configureApiAuth } from "@/api/client";
 import type { ProfileGateway } from "@/api/profile";
 import { AppRuntimeProvider } from "@/app/AppRuntimeContext";
 import { createAppRuntime } from "@/app/runtime";
@@ -22,14 +28,21 @@ import type { JoinGateway } from "@/features/join/contracts";
 import type { LobbyGateway } from "@/features/lobby/contracts";
 import { ThemeProvider } from "@/features/theme/theme-provider";
 
-function createFakeAuthProvider(initialPrincipal: AuthPrincipal | null) {
+function createFakeAuthProvider(
+  initialPrincipal: AuthPrincipal | null,
+  options: { refreshTokenResult?: string | null } = {},
+) {
   const listeners = new Set<(event: AuthProviderEvent) => void>();
   const signInWithGoogle = vi.fn(async () => {});
   const signOut = vi.fn(async () => {});
+  const refreshAccessToken = vi.fn(
+    async () => options.refreshTokenResult ?? null,
+  );
 
   const provider: AuthProvider = {
     getInitialPrincipal: vi.fn(async () => initialPrincipal),
     getAccessToken: vi.fn(async () => initialPrincipal?.accessToken ?? null),
+    refreshAccessToken,
     signInWithGoogle,
     signOut,
     subscribe(listener) {
@@ -44,6 +57,7 @@ function createFakeAuthProvider(initialPrincipal: AuthPrincipal | null) {
     provider,
     signInWithGoogle,
     signOut,
+    refreshAccessToken,
     emit(event: AuthProviderEvent) {
       for (const listener of listeners) {
         listener(event);
@@ -116,6 +130,10 @@ async function mountApp(options: {
 describe("AuthFlow", () => {
   beforeEach(() => {
     window.sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    configureApiAuth(null);
   });
 
   it("renders Google sign-in for unauthenticated users and stashes invite deep link", async () => {
@@ -254,6 +272,69 @@ describe("AuthFlow", () => {
     await expect
       .element(screen.getByRole("button", { name: "Continue with Google" }))
       .toBeVisible();
+    expect(getActiveUserId()).toBeNull();
+    expect(runtime.queryClient.getQueryData(["probe"])).toBeUndefined();
+  });
+
+  it("signs out, clears caches, and shows session-expired alert on unrecoverable 401", async () => {
+    const auth = createFakeAuthProvider(
+      {
+        accessToken: "jwt-stale",
+        suggestedUsername: "ada",
+      },
+      { refreshTokenResult: null },
+    );
+    const profileGateway: ProfileGateway = {
+      getProfile: vi.fn(async () => ({ userId: "user-1", username: "ada" })),
+      saveProfile: vi.fn(async () => {
+        throw new Error("not expected");
+      }),
+    };
+
+    const { screen, runtime, getActiveUserId } = await mountApp({
+      authProvider: auth.provider,
+      profileGateway,
+    });
+
+    await expect.element(screen.getByText("ada")).toBeVisible();
+    runtime.queryClient.setQueryData(["probe"], "cached-before-401");
+
+    configureApiAuth({
+      getAccessToken: () => auth.provider.getAccessToken(),
+      refreshAccessToken: () => auth.provider.refreshAccessToken(),
+      onUnauthorized: () => {
+        runtime.eventBus.emit({ type: "session.expired" });
+      },
+    });
+
+    await expect(
+      api.get("/threads", {
+        adapter: async (config: InternalAxiosRequestConfig) => {
+          throw new AxiosError(
+            "Unauthorized",
+            "ERR_BAD_REQUEST",
+            config,
+            null,
+            {
+              data: null,
+              status: 401,
+              statusText: "Unauthorized",
+              headers: new AxiosHeaders(),
+              config,
+            },
+          );
+        },
+      }),
+    ).rejects.toThrow();
+
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent("Your session expired. Please sign in again.");
+    await expect
+      .element(screen.getByRole("button", { name: "Continue with Google" }))
+      .toBeVisible();
+    expect(auth.refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(auth.signOut).toHaveBeenCalledTimes(1);
     expect(getActiveUserId()).toBeNull();
     expect(runtime.queryClient.getQueryData(["probe"])).toBeUndefined();
   });

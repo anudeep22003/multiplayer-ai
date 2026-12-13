@@ -27,6 +27,8 @@ export type AuthProviderEvent =
 export interface AuthProvider {
   getInitialPrincipal(): Promise<AuthPrincipal | null>;
   getAccessToken(): Promise<string | null>;
+  /** Forces a refresh-token exchange, coalescing concurrent calls onto one in-flight request. */
+  refreshAccessToken(): Promise<string | null>;
   signInWithGoogle(redirectTo: string): Promise<void>;
   signOut(): Promise<void>;
   subscribe(listener: (event: AuthProviderEvent) => void): () => void;

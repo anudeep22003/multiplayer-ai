@@ -12,13 +12,18 @@ import type { UserId } from "@/domain/thread";
 import { ThemeProvider } from "@/features/theme/theme-provider";
 
 const authProvider = createSupabaseAuthProvider();
-configureApiAuth({
-  getAccessToken: () => authProvider.getAccessToken(),
-});
 
 // Track canonical active userId in memory so createAppRuntime stays decoupled from localStorage.
 let activeUserId: UserId | null = null;
 const runtime = createAppRuntime(() => activeUserId);
+
+configureApiAuth({
+  getAccessToken: () => authProvider.getAccessToken(),
+  refreshAccessToken: () => authProvider.refreshAccessToken(),
+  onUnauthorized: () => {
+    runtime.eventBus.emit({ type: "session.expired" });
+  },
+});
 
 const rootElement = document.getElementById("root");
 if (!rootElement) {

@@ -41,6 +41,24 @@ export function createSupabaseAuthProvider(): AuthProvider {
     },
   });
 
+  let inFlightRefresh: Promise<string | null> | null = null;
+
+  async function refreshAccessToken(): Promise<string | null> {
+    if (!inFlightRefresh) {
+      inFlightRefresh = client.auth
+        .refreshSession()
+        .then(({ data, error }) =>
+          error ? null : (data.session?.access_token ?? null),
+        )
+        .catch(() => null)
+        .finally(() => {
+          inFlightRefresh = null;
+        });
+    }
+
+    return inFlightRefresh;
+  }
+
   return {
     async getInitialPrincipal(): Promise<AuthPrincipal | null> {
       const { data, error } = await client.auth.getSession();
@@ -59,6 +77,8 @@ export function createSupabaseAuthProvider(): AuthProvider {
 
       return data.session.access_token;
     },
+
+    refreshAccessToken,
 
     async signInWithGoogle(redirectTo: string): Promise<void> {
       const { error } = await client.auth.signInWithOAuth({

@@ -44,13 +44,25 @@ export function App({
     navigate("/", { replace: true });
   }, [eventBus, navigate]);
 
-  const { state, signInWithGoogle, completeProfile, signOut, clearError } =
-    useAuthSession({
-      authProvider,
-      profileGateway,
-      onSessionChange,
-      onSignedOut: handleSignedOut,
+  const {
+    state,
+    signInWithGoogle,
+    completeProfile,
+    signOut,
+    handleSessionExpired,
+    clearError,
+  } = useAuthSession({
+    authProvider,
+    profileGateway,
+    onSessionChange,
+    onSignedOut: handleSignedOut,
+  });
+
+  useEffect(() => {
+    return eventBus.on("session.expired", () => {
+      void handleSessionExpired();
     });
+  }, [eventBus, handleSessionExpired]);
 
   useEffect(() => {
     if (state.status !== "authenticated") {

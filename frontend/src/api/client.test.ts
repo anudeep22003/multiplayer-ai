@@ -3,12 +3,15 @@ import {
   AxiosHeaders,
   type InternalAxiosRequestConfig,
 } from "axios";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api, configureApiAuth, toApiError } from "./client";
 
-function makeAxiosStatusError(status: number): AxiosError {
-  const config = { headers: new AxiosHeaders() };
-
+function makeAxiosStatusError(
+  status: number,
+  config: InternalAxiosRequestConfig = {
+    headers: new AxiosHeaders(),
+  } as InternalAxiosRequestConfig,
+): AxiosError {
   return new AxiosError("Request failed", "ERR_BAD_REQUEST", config, null, {
     data: null,
     status,
@@ -61,6 +64,144 @@ describe("api client auth header injection", () => {
     });
 
     expect(capturedAuth).toBeUndefined();
+  });
+});
+
+describe("api client 401 refresh and retry interceptor", () => {
+  afterEach(() => {
+    configureApiAuth(null);
+  });
+
+  it("refreshes once and replays the original request with the new Bearer token", async () => {
+    const refreshAccessToken = vi.fn(async () => "fresh-jwt");
+    const onUnauthorized = vi.fn();
+
+    configureApiAuth({
+      getAccessToken: async () => "stale-jwt",
+      refreshAccessToken,
+      onUnauthorized,
+    });
+
+    const seenHeaders: unknown[] = [];
+    const response = await api.get("/threads", {
+      adapter: async (config: InternalAxiosRequestConfig) => {
+        const authHeader = config.headers.get("Authorization");
+        seenHeaders.push(authHeader);
+
+        if (authHeader === "Bearer stale-jwt") {
+          throw makeAxiosStatusError(401, config);
+        }
+
+        return {
+          data: { threads: [] },
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          config,
+        };
+      },
+    });
+
+    expect(response.data).toEqual({ threads: [] });
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(seenHeaders).toEqual(["Bearer stale-jwt", "Bearer fresh-jwt"]);
+  });
+
+  it("coalesces concurrent 401 responses onto a single refreshAccessToken call", async () => {
+    let resolveRefresh: ((token: string | null) => void) | undefined;
+    const refreshAccessToken = vi.fn(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+    const onUnauthorized = vi.fn();
+
+    configureApiAuth({
+      getAccessToken: async () => "stale-jwt",
+      refreshAccessToken,
+      onUnauthorized,
+    });
+
+    const makeAdapter = () => async (config: InternalAxiosRequestConfig) => {
+      if (config.headers.get("Authorization") === "Bearer stale-jwt") {
+        throw makeAxiosStatusError(401, config);
+      }
+
+      return {
+        data: { path: config.url },
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        config,
+      };
+    };
+
+    const req1 = api.get("/threads", { adapter: makeAdapter() });
+    const req2 = api.get("/me", { adapter: makeAdapter() });
+
+    await vi.waitFor(() => {
+      expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    });
+
+    resolveRefresh?.("fresh-jwt-shared");
+
+    const [res1, res2] = await Promise.all([req1, req2]);
+    expect(res1.data).toEqual({ path: "/threads" });
+    expect(res2.data).toEqual({ path: "/me" });
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("invokes onUnauthorized without retrying when refresh returns null", async () => {
+    const refreshAccessToken = vi.fn(async () => null);
+    const onUnauthorized = vi.fn();
+
+    configureApiAuth({
+      getAccessToken: async () => "stale-jwt",
+      refreshAccessToken,
+      onUnauthorized,
+    });
+
+    let attempts = 0;
+    await expect(
+      api.get("/threads", {
+        adapter: async (config: InternalAxiosRequestConfig) => {
+          attempts += 1;
+          throw makeAxiosStatusError(401, config);
+        },
+      }),
+    ).rejects.toThrow();
+
+    expect(attempts).toBe(1);
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops after one retry and invokes onUnauthorized if the retry also returns 401", async () => {
+    const refreshAccessToken = vi.fn(async () => "still-rejected-jwt");
+    const onUnauthorized = vi.fn();
+
+    configureApiAuth({
+      getAccessToken: async () => "stale-jwt",
+      refreshAccessToken,
+      onUnauthorized,
+    });
+
+    let attempts = 0;
+    await expect(
+      api.get("/threads", {
+        adapter: async (config: InternalAxiosRequestConfig) => {
+          attempts += 1;
+          throw makeAxiosStatusError(401, config);
+        },
+      }),
+    ).rejects.toThrow();
+
+    expect(attempts).toBe(2);
+    expect(refreshAccessToken).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 });
 
