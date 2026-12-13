@@ -5,10 +5,13 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"net/http"
+	"strings"
 
 	"github.com/anudeep22003/multiplayer-ai/internal"
 	"github.com/anudeep22003/multiplayer-ai/internal/ai"
 	"github.com/anudeep22003/multiplayer-ai/internal/app"
+	internalauth "github.com/anudeep22003/multiplayer-ai/internal/auth"
 	"github.com/anudeep22003/multiplayer-ai/internal/postgres"
 	"github.com/anudeep22003/multiplayer-ai/internal/ws"
 	"github.com/aws/aws-lambda-go/lambda"
@@ -17,9 +20,39 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/apigatewaymanagementapi"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
+	"github.com/awslabs/aws-lambda-go-api-proxy/core"
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
 	"github.com/joho/godotenv"
 )
+
+const (
+	claimIssuer  = "iss"
+	claimSubject = "sub"
+)
+
+type apiGatewayIdentityExtractor struct{}
+
+// Extract reads tamper-proof `iss` and `sub` from API Gateway v2 requestContext.authorizer.jwt.claims,
+// then extracts clean JSON provider metadata from the already-verified Authorization Bearer payload.
+func (apiGatewayIdentityExtractor) Extract(r *http.Request) (internalauth.Identity, error) {
+	reqCtx, ok := core.GetAPIGatewayV2ContextFromContext(r.Context())
+	if !ok || reqCtx.Authorizer == nil || reqCtx.Authorizer.JWT == nil {
+		return internalauth.Identity{}, internalauth.ErrUnauthorized
+	}
+
+	claims := reqCtx.Authorizer.JWT.Claims
+	provider := internalauth.NormalizeProvider(claims[claimIssuer])
+	subject := strings.TrimSpace(claims[claimSubject])
+	if provider == "" || subject == "" {
+		return internalauth.Identity{}, internalauth.ErrUnauthorized
+	}
+
+	return internalauth.Identity{
+		Provider: provider,
+		Subject:  subject,
+		Metadata: internalauth.ExtractMetadataFromVerifiedBearer(r.Header.Get("Authorization"), subject),
+	}, nil
+}
 
 type config struct {
 	internal.DBConfig
@@ -66,11 +99,12 @@ func main() {
 		log.Fatalf("invalid ws ticket configuration: %v", err)
 	}
 	handler := app.NewHandler(app.HandlerDeps{
-		Pool:         pool,
-		Broadcaster:  broadcaster,
-		AIEnqueuer:   aiEnqueuer,
-		TicketSigner: ticketSigner,
-		AIModel:      cfg.AIModel,
+		Pool:              pool,
+		Broadcaster:       broadcaster,
+		AIEnqueuer:        aiEnqueuer,
+		TicketSigner:      ticketSigner,
+		IdentityExtractor: apiGatewayIdentityExtractor{},
+		AIModel:           cfg.AIModel,
 	})
 
 	adapter := httpadapter.NewV2(handler)

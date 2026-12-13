@@ -61,8 +61,21 @@ func (s *stubService) IssueWSTicket(ctx context.Context, threadID, userID string
 	return s.issueWSTicketFn(ctx, threadID, userID)
 }
 
+const testUserHeader = "X-Test-User-Id"
+
 func withUser(req *http.Request, userID string) *http.Request {
 	return req.WithContext(handlers.WithUserID(req.Context(), userID))
+}
+
+func testAuthMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		userID := strings.TrimSpace(r.Header.Get(testUserHeader))
+		if userID == "" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, withUser(r, userID))
+	})
 }
 
 func TestCreateThread(t *testing.T) {
@@ -173,7 +186,7 @@ func TestCreateThreadIntegration(t *testing.T) {
 	defer pool.Close()
 
 	queries := db.New(pool)
-	user, err := queries.UpsertUser(t.Context(), fmt.Sprintf("test_create_thread_%d", time.Now().UnixNano()))
+	user, err := queries.CreateUser(t.Context(), fmt.Sprintf("test_create_thread_%d", time.Now().UnixNano()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,11 +198,11 @@ func TestCreateThreadIntegration(t *testing.T) {
 	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
 	mux := handlers.Assemble(handlers.RouteGroup{
 		Prefix:  "/threads",
-		Handler: handlers.Chain(handlers.DevUserMiddleware, handlers.RequireUser)(NewMux(svc)),
+		Handler: testAuthMiddleware(NewMux(svc)),
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/threads", strings.NewReader(`{"title":"Integration Thread"}`))
-	req.Header.Set("X-Dev-User-Id", user.ID)
+	req.Header.Set(testUserHeader, user.ID)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 
@@ -294,11 +307,11 @@ func TestListThreadsIntegration(t *testing.T) {
 
 	queries := db.New(pool)
 	suffix := time.Now().UnixNano()
-	userA, err := queries.UpsertUser(t.Context(), fmt.Sprintf("list_a_%d", suffix))
+	userA, err := queries.CreateUser(t.Context(), fmt.Sprintf("list_a_%d", suffix))
 	if err != nil {
 		t.Fatal(err)
 	}
-	userB, err := queries.UpsertUser(t.Context(), fmt.Sprintf("list_b_%d", suffix))
+	userB, err := queries.CreateUser(t.Context(), fmt.Sprintf("list_b_%d", suffix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,11 +345,11 @@ func TestListThreadsIntegration(t *testing.T) {
 
 	mux := handlers.Assemble(handlers.RouteGroup{
 		Prefix:  "/threads",
-		Handler: handlers.Chain(handlers.DevUserMiddleware, handlers.RequireUser)(NewMux(svc)),
+		Handler: testAuthMiddleware(NewMux(svc)),
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/threads", nil)
-	req.Header.Set("X-Dev-User-Id", userA.ID)
+	req.Header.Set(testUserHeader, userA.ID)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 
@@ -438,11 +451,11 @@ func TestJoinThreadIntegration(t *testing.T) {
 
 	queries := db.New(pool)
 	suffix := time.Now().UnixNano()
-	owner, err := queries.UpsertUser(t.Context(), fmt.Sprintf("join_owner_%d", suffix))
+	owner, err := queries.CreateUser(t.Context(), fmt.Sprintf("join_owner_%d", suffix))
 	if err != nil {
 		t.Fatal(err)
 	}
-	joiner, err := queries.UpsertUser(t.Context(), fmt.Sprintf("join_member_%d", suffix))
+	joiner, err := queries.CreateUser(t.Context(), fmt.Sprintf("join_member_%d", suffix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,14 +476,14 @@ func TestJoinThreadIntegration(t *testing.T) {
 
 	mux := handlers.Assemble(handlers.RouteGroup{
 		Prefix:  "/threads",
-		Handler: handlers.Chain(handlers.DevUserMiddleware, handlers.RequireUser)(NewMux(svc)),
+		Handler: testAuthMiddleware(NewMux(svc)),
 	})
 
 	// Join twice to verify ON CONFLICT DO NOTHING idempotency.
 	for i := range 2 {
 		body := fmt.Sprintf(`{"inviteToken":%q}`, created.InviteToken)
 		req := httptest.NewRequest(http.MethodPost, "/threads/join", strings.NewReader(body))
-		req.Header.Set("X-Dev-User-Id", joiner.ID)
+		req.Header.Set(testUserHeader, joiner.ID)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 
@@ -488,7 +501,7 @@ func TestJoinThreadIntegration(t *testing.T) {
 
 	// Unknown invite token returns 404.
 	req := httptest.NewRequest(http.MethodPost, "/threads/join", strings.NewReader(`{"inviteToken":"does-not-exist"}`))
-	req.Header.Set("X-Dev-User-Id", joiner.ID)
+	req.Header.Set(testUserHeader, joiner.ID)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
@@ -591,11 +604,11 @@ func TestListMessagesIntegration(t *testing.T) {
 
 	queries := db.New(pool)
 	suffix := time.Now().UnixNano()
-	alice, err := queries.UpsertUser(t.Context(), fmt.Sprintf("listmsg_alice_%d", suffix))
+	alice, err := queries.CreateUser(t.Context(), fmt.Sprintf("listmsg_alice_%d", suffix))
 	if err != nil {
 		t.Fatal(err)
 	}
-	outsider, err := queries.UpsertUser(t.Context(), fmt.Sprintf("listmsg_outsider_%d", suffix))
+	outsider, err := queries.CreateUser(t.Context(), fmt.Sprintf("listmsg_outsider_%d", suffix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -622,12 +635,12 @@ func TestListMessagesIntegration(t *testing.T) {
 
 	mux := handlers.Assemble(handlers.RouteGroup{
 		Prefix:  "/threads",
-		Handler: handlers.Chain(handlers.DevUserMiddleware, handlers.RequireUser)(NewMux(svc)),
+		Handler: testAuthMiddleware(NewMux(svc)),
 	})
 
 	// Non-participant gets 403.
 	reqForbidden := httptest.NewRequest(http.MethodGet, "/threads/"+thread.ID+"/messages", nil)
-	reqForbidden.Header.Set("X-Dev-User-Id", outsider.ID)
+	reqForbidden.Header.Set(testUserHeader, outsider.ID)
 	recForbidden := httptest.NewRecorder()
 	mux.ServeHTTP(recForbidden, reqForbidden)
 	if recForbidden.Code != http.StatusForbidden {
@@ -636,7 +649,7 @@ func TestListMessagesIntegration(t *testing.T) {
 
 	// Participant gets messages in chronological order with senderUsername.
 	req := httptest.NewRequest(http.MethodGet, "/threads/"+thread.ID+"/messages", nil)
-	req.Header.Set("X-Dev-User-Id", alice.ID)
+	req.Header.Set(testUserHeader, alice.ID)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -777,11 +790,11 @@ func TestCreateMessageIntegration(t *testing.T) {
 
 	queries := db.New(pool)
 	suffix := time.Now().UnixNano()
-	alice, err := queries.UpsertUser(t.Context(), fmt.Sprintf("createmsg_alice_%d", suffix))
+	alice, err := queries.CreateUser(t.Context(), fmt.Sprintf("createmsg_alice_%d", suffix))
 	if err != nil {
 		t.Fatal(err)
 	}
-	outsider, err := queries.UpsertUser(t.Context(), fmt.Sprintf("createmsg_outsider_%d", suffix))
+	outsider, err := queries.CreateUser(t.Context(), fmt.Sprintf("createmsg_outsider_%d", suffix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -811,10 +824,10 @@ func TestCreateMessageIntegration(t *testing.T) {
 
 	mux := handlers.Assemble(handlers.RouteGroup{
 		Prefix:  "/threads",
-		Handler: handlers.Chain(handlers.DevUserMiddleware, handlers.RequireUser)(NewMux(svc)),
+		Handler: testAuthMiddleware(NewMux(svc)),
 	})
 
-	// Missing X-Dev-User-Id returns 401.
+	// Missing auth header returns 401.
 	rec401 := httptest.NewRecorder()
 	mux.ServeHTTP(rec401, httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/messages", strings.NewReader(`{"content":"hi"}`)))
 	if rec401.Code != http.StatusUnauthorized {
@@ -823,7 +836,7 @@ func TestCreateMessageIntegration(t *testing.T) {
 
 	// Non-participant returns 403.
 	req403 := httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/messages", strings.NewReader(`{"content":"hi"}`))
-	req403.Header.Set("X-Dev-User-Id", outsider.ID)
+	req403.Header.Set(testUserHeader, outsider.ID)
 	rec403 := httptest.NewRecorder()
 	mux.ServeHTTP(rec403, req403)
 	if rec403.Code != http.StatusForbidden {
@@ -832,7 +845,7 @@ func TestCreateMessageIntegration(t *testing.T) {
 
 	// Participant creates message -> 201 + updated_at bumped + broadcast invoked.
 	req := httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/messages", strings.NewReader(`{"content":"  Hello multiplayer!  "}`))
-	req.Header.Set("X-Dev-User-Id", alice.ID)
+	req.Header.Set(testUserHeader, alice.ID)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
@@ -1014,7 +1027,7 @@ func TestTriggerAIIntegration(t *testing.T) {
 
 	queries := db.New(pool)
 	suffix := time.Now().UnixNano()
-	alice, err := queries.UpsertUser(t.Context(), fmt.Sprintf("ai_alice_%d", suffix))
+	alice, err := queries.CreateUser(t.Context(), fmt.Sprintf("ai_alice_%d", suffix))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1034,12 +1047,12 @@ func TestTriggerAIIntegration(t *testing.T) {
 
 	mux := handlers.Assemble(handlers.RouteGroup{
 		Prefix:  "/threads",
-		Handler: handlers.Chain(handlers.DevUserMiddleware, handlers.RequireUser)(NewMux(svc)),
+		Handler: testAuthMiddleware(NewMux(svc)),
 	})
 
 	// Triggering on an empty thread returns 400 Bad Request.
 	reqEmpty := httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/ai", nil)
-	reqEmpty.Header.Set("X-Dev-User-Id", alice.ID)
+	reqEmpty.Header.Set(testUserHeader, alice.ID)
 	recEmpty := httptest.NewRecorder()
 	mux.ServeHTTP(recEmpty, reqEmpty)
 	if recEmpty.Code != http.StatusBadRequest {
@@ -1053,7 +1066,7 @@ func TestTriggerAIIntegration(t *testing.T) {
 
 	// First trigger succeeds with 202.
 	req1 := httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/ai", nil)
-	req1.Header.Set("X-Dev-User-Id", alice.ID)
+	req1.Header.Set(testUserHeader, alice.ID)
 	rec1 := httptest.NewRecorder()
 	mux.ServeHTTP(rec1, req1)
 	if rec1.Code != http.StatusAccepted {
@@ -1068,7 +1081,7 @@ func TestTriggerAIIntegration(t *testing.T) {
 
 	// Second concurrent trigger returns 409 Conflict.
 	req2 := httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/ai", nil)
-	req2.Header.Set("X-Dev-User-Id", alice.ID)
+	req2.Header.Set(testUserHeader, alice.ID)
 	rec2 := httptest.NewRecorder()
 	mux.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusConflict {
@@ -1080,7 +1093,7 @@ func TestTriggerAIIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	req3 := httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/ai", nil)
-	req3.Header.Set("X-Dev-User-Id", alice.ID)
+	req3.Header.Set(testUserHeader, alice.ID)
 	rec3 := httptest.NewRecorder()
 	mux.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusAccepted {
@@ -1113,7 +1126,7 @@ func TestTriggerAIIntegration(t *testing.T) {
 	}
 
 	reqCompleted := httptest.NewRequest(http.MethodPost, "/threads/"+thread.ID+"/ai", nil)
-	reqCompleted.Header.Set("X-Dev-User-Id", alice.ID)
+	reqCompleted.Header.Set(testUserHeader, alice.ID)
 	recCompleted := httptest.NewRecorder()
 	mux.ServeHTTP(recCompleted, reqCompleted)
 	if recCompleted.Code != http.StatusBadRequest {

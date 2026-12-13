@@ -102,29 +102,3 @@ func (q *Queries) UpdateUsername(ctx context.Context, arg UpdateUsernameParams) 
 	err := row.Scan(&i.ID, &i.Username, &i.CreatedAt)
 	return i, err
 }
-
-const upsertUser = `-- name: UpsertUser :one
-INSERT INTO users (username) VALUES ($1)
-ON CONFLICT (username) DO UPDATE SET username = EXCLUDED.username
-RETURNING id, username, (xmax = 0)::boolean AS is_new
-`
-
-type UpsertUserRow struct {
-	ID       string
-	Username string
-	IsNew    bool
-}
-
-// Finds an existing user or creates a new one in a single database call,
-// and returns whether the user was just created (is_new).
-//
-//  1. ON CONFLICT (username) DO UPDATE SET username = EXCLUDED.username
-//     Performs a no-op update on conflict so RETURNING hands back the existing row.
-//  2. (xmax = 0)::boolean AS is_new
-//     Freshly inserted rows have xmax = 0 (true); updated rows have non-zero xmax (false).
-func (q *Queries) UpsertUser(ctx context.Context, username string) (UpsertUserRow, error) {
-	row := q.db.QueryRow(ctx, upsertUser, username)
-	var i UpsertUserRow
-	err := row.Scan(&i.ID, &i.Username, &i.IsNew)
-	return i, err
-}

@@ -6,68 +6,100 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/anudeep22003/multiplayer-ai/internal"
-	"github.com/anudeep22003/multiplayer-ai/internal/db"
-	"github.com/anudeep22003/multiplayer-ai/internal/postgres"
+	internalauth "github.com/anudeep22003/multiplayer-ai/internal/auth"
+	"github.com/anudeep22003/multiplayer-ai/internal/handlers"
 )
 
-type stubUserStore struct {
-	fn func(ctx context.Context, username string) (db.UpsertUserRow, error)
+type stubProfileStore struct {
+	getFn    func(ctx context.Context, identity internalauth.Identity) (internalauth.Profile, error)
+	upsertFn func(ctx context.Context, identity internalauth.Identity, username string) (internalauth.Profile, error)
 }
 
-func (s stubUserStore) UpsertUser(ctx context.Context, username string) (db.UpsertUserRow, error) {
-	return s.fn(ctx, username)
+func (s stubProfileStore) GetProfileByIdentity(ctx context.Context, identity internalauth.Identity) (internalauth.Profile, error) {
+	return s.getFn(ctx, identity)
 }
 
-func TestLogin(t *testing.T) {
-	t.Run("trims and lowercases username and returns upserted user", func(t *testing.T) {
-		var gotUsername string
-		store := stubUserStore{
-			fn: func(_ context.Context, username string) (db.UpsertUserRow, error) {
-				gotUsername = username
-				return db.UpsertUserRow{ID: "user-123", Username: username, IsNew: true}, nil
+func (s stubProfileStore) UpsertProfileForIdentity(ctx context.Context, identity internalauth.Identity, username string) (internalauth.Profile, error) {
+	return s.upsertFn(ctx, identity, username)
+}
+
+func withIdentity(req *http.Request, id internalauth.Identity) *http.Request {
+	return req.WithContext(handlers.WithIdentity(req.Context(), id))
+}
+
+func TestGetProfile(t *testing.T) {
+	identity := internalauth.Identity{
+		Provider: "https://example.supabase.co/auth/v1",
+		Subject:  "sub-123",
+	}
+
+	t.Run("returns 200 with canonical profile", func(t *testing.T) {
+		store := stubProfileStore{
+			getFn: func(_ context.Context, got internalauth.Identity) (internalauth.Profile, error) {
+				if got.Provider != identity.Provider || got.Subject != identity.Subject {
+					t.Fatalf("unexpected identity: %+v", got)
+				}
+				return internalauth.Profile{UserID: "user-123", Username: "ada"}, nil
 			},
 		}
 
 		rec := httptest.NewRecorder()
-		NewMux(store).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"  AlIcE  "}`)))
+		req := withIdentity(httptest.NewRequest(http.MethodGet, "/", nil), identity)
+		NewMux(store).ServeHTTP(rec, req)
 
 		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 		}
-		if gotUsername != "alice" {
-			t.Fatalf("store username = %q, want %q", gotUsername, "alice")
-		}
-		var got struct {
-			UserID   string `json:"userId"`
-			Username string `json:"username"`
-			IsNew    bool   `json:"isNew"`
-		}
+		var got profileResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.UserID != "user-123" || got.Username != "alice" || !got.IsNew {
-			t.Fatalf("unexpected response: %+v", got)
+		if got.UserID != "user-123" || got.Username != "ada" {
+			t.Fatalf("unexpected profile response: %+v", got)
 		}
 	})
 
-	t.Run("store error returns 500 without leaking details", func(t *testing.T) {
-		store := stubUserStore{
-			fn: func(context.Context, string) (db.UpsertUserRow, error) {
-				return db.UpsertUserRow{}, errors.New("db connection refused")
+	t.Run("returns 404 when profile not provisioned yet", func(t *testing.T) {
+		store := stubProfileStore{
+			getFn: func(context.Context, internalauth.Identity) (internalauth.Profile, error) {
+				return internalauth.Profile{}, internalauth.ErrProfileNotFound
 			},
 		}
 
 		rec := httptest.NewRecorder()
-		NewMux(store).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(`{"username":"alice"}`)))
+		req := withIdentity(httptest.NewRequest(http.MethodGet, "/", nil), identity)
+		NewMux(store).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404", rec.Code)
+		}
+	})
+
+	t.Run("returns 401 when identity missing from context", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		NewMux(stubProfileStore{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
+		}
+	})
+
+	t.Run("returns 500 without leaking store error details", func(t *testing.T) {
+		store := stubProfileStore{
+			getFn: func(context.Context, internalauth.Identity) (internalauth.Profile, error) {
+				return internalauth.Profile{}, errors.New("db connection refused")
+			},
+		}
+
+		rec := httptest.NewRecorder()
+		req := withIdentity(httptest.NewRequest(http.MethodGet, "/", nil), identity)
+		NewMux(store).ServeHTTP(rec, req)
 
 		if rec.Code != http.StatusInternalServerError {
-			t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+			t.Fatalf("status = %d, want 500", rec.Code)
 		}
 		if strings.Contains(rec.Body.String(), "connection refused") {
 			t.Fatalf("response leaked internal error: %q", rec.Body.String())
@@ -75,84 +107,102 @@ func TestLogin(t *testing.T) {
 	})
 }
 
-func TestInvalidLogin(t *testing.T) {
-	mux := NewMux(nil)
-	for _, body := range []string{`{}`, `{"username":"  "}`, `{"username":"alice smith"}`, `{"username":"alice\tsmith"}`, `{"username":1}`, `{"username":"valid"} {}`} {
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(body)))
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("login(%s) status = %d, want %d", body, rec.Code, http.StatusBadRequest)
+func TestPutProfile(t *testing.T) {
+	identity := internalauth.Identity{
+		Provider: "https://example.supabase.co/auth/v1",
+		Subject:  "sub-123",
+		Metadata: json.RawMessage(`{"email":"ada@example.com"}`),
+	}
+
+	t.Run("trims and lowercases username and returns upserted profile", func(t *testing.T) {
+		var gotUsername string
+		var gotIdentity internalauth.Identity
+		store := stubProfileStore{
+			upsertFn: func(_ context.Context, id internalauth.Identity, username string) (internalauth.Profile, error) {
+				gotIdentity = id
+				gotUsername = username
+				return internalauth.Profile{UserID: "user-123", Username: username}, nil
+			},
 		}
-	}
-}
 
-func TestLoginMethodNotAllowed(t *testing.T) {
-	rec := httptest.NewRecorder()
-	NewMux(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/login", nil))
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
-	}
-}
-
-func TestLoginIntegration(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
-	cfg := internal.DBConfig{DatabaseURL: dsn, DBMaxConns: 1, DBConnectTimeout: 5 * time.Second}
-	pool, err := postgres.NewPool(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pool.Close()
-
-	migration, err := os.ReadFile("../../../migrations/001_users.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Use a temporary table scoped to the test transaction.
-	tx, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-
-	upSQL, _, _ := strings.Cut(string(migration), "-- +goose Down")
-	if _, err := tx.Exec(t.Context(), strings.Replace(upSQL, "CREATE TABLE", "CREATE TEMP TABLE", 1)); err != nil {
-		t.Fatal(err)
-	}
-
-	mux := NewMux(db.New(tx))
-	var firstID string
-	inputs := []struct {
-		raw     string
-		wantNew bool
-	}{
-		{raw: `{"username":"  alice "}`, wantNew: true},
-		{raw: `{"username":"  AlIcE "}`, wantNew: false},
-	}
-	for _, tc := range inputs {
-		wantNew := tc.wantNew
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(tc.raw)))
-		var got struct {
-			UserID   string
-			Username string
-			IsNew    *bool
-		}
+		req := withIdentity(
+			httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"username":"  AlIcE  "}`)),
+			identity,
+		)
+		NewMux(store).ServeHTTP(rec, req)
+
 		if rec.Code != http.StatusOK {
-			t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 		}
+		if gotUsername != "alice" {
+			t.Fatalf("store username = %q, want alice", gotUsername)
+		}
+		if gotIdentity.Provider != identity.Provider || gotIdentity.Subject != identity.Subject || string(gotIdentity.Metadata) != string(identity.Metadata) {
+			t.Fatalf("unexpected identity passed to store: %+v", gotIdentity)
+		}
+
+		var got profileResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.UserID == "" || got.Username != "alice" || got.IsNew == nil || *got.IsNew != wantNew {
-			t.Fatalf("unexpected login: %s", rec.Body.String())
+		if got.UserID != "user-123" || got.Username != "alice" {
+			t.Fatalf("unexpected response: %+v", got)
 		}
-		if !wantNew && got.UserID != firstID {
-			t.Fatalf("user ID changed from %s to %s", firstID, got.UserID)
+	})
+
+	t.Run("rejects invalid JSON and invalid usernames with 400", func(t *testing.T) {
+		mux := NewMux(stubProfileStore{})
+		for _, body := range []string{
+			`{}`,
+			`{"username":"  "}`,
+			`{"username":"alice smith"}`,
+			`{"username":"alice\tsmith"}`,
+			`{"username":1}`,
+			`{"username":"valid"} {}`,
+		} {
+			rec := httptest.NewRecorder()
+			req := withIdentity(httptest.NewRequest(http.MethodPut, "/", strings.NewReader(body)), identity)
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("putProfile(%s) status = %d, want 400", body, rec.Code)
+			}
 		}
-		firstID = got.UserID
+	})
+
+	t.Run("returns 401 when identity missing from context", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		NewMux(stubProfileStore{}).ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"username":"alice"}`)))
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", rec.Code)
+		}
+	})
+
+	t.Run("store error returns 500 without leaking details", func(t *testing.T) {
+		store := stubProfileStore{
+			upsertFn: func(context.Context, internalauth.Identity, string) (internalauth.Profile, error) {
+				return internalauth.Profile{}, errors.New("db timeout")
+			},
+		}
+
+		rec := httptest.NewRecorder()
+		req := withIdentity(httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"username":"alice"}`)), identity)
+		NewMux(store).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), "db timeout") {
+			t.Fatalf("response leaked internal error: %q", rec.Body.String())
+		}
+	})
+}
+
+func TestProfileMethodNotAllowed(t *testing.T) {
+	rec := httptest.NewRecorder()
+	NewMux(nil).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want 405", rec.Code)
 	}
 }
