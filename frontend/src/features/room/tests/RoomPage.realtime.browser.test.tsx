@@ -5,7 +5,7 @@
 
 import { focusManager } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import type { RoomGateway } from "./contracts";
+import type { RoomGateway } from "../contracts";
 import {
   createFakeSocketGateway,
   makeMessage,

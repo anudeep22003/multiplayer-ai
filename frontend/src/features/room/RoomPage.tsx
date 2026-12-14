@@ -9,11 +9,11 @@
 import { useOutletContext, useParams } from "react-router";
 import type { WorkspaceOutletContext } from "@/app/AppShell";
 import type { ThreadId, UserId } from "@/domain/thread";
-import { AskAIBar } from "./AskAIBar";
-import { ConnectionStatus } from "./ConnectionStatus";
+import { AskAIBar } from "./components/AskAIBar";
+import { ConnectionStatus } from "./components/ConnectionStatus";
+import { MessageComposer } from "./components/MessageComposer";
+import { MessageList } from "./components/MessageList";
 import type { RoomGateway, ThreadSocketGateway } from "./contracts";
-import { MessageComposer } from "./MessageComposer";
-import { MessageList } from "./MessageList";
 import { useRoomController } from "./useRoomController";
 
 export interface RoomPageProps {

@@ -8,7 +8,7 @@
 import { Lock, RefreshCw } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
-import type { MessageViewModel, RoomFeedState } from "./contracts";
+import type { MessageViewModel, RoomFeedState } from "../contracts";
 import { MessageItem } from "./MessageItem";
 
 export interface MessageListProps {

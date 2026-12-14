@@ -9,7 +9,7 @@
 import { Send } from "lucide-react";
 import { type KeyboardEvent, type SubmitEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { SendMessageState } from "./contracts";
+import type { SendMessageState } from "../contracts";
 
 export interface MessageComposerProps {
   readonly sendState: SendMessageState;

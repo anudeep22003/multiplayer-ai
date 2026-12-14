@@ -7,7 +7,7 @@
 
 import { Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { MessageViewModel } from "./contracts";
+import type { MessageViewModel } from "../contracts";
 
 export interface MessageItemProps {
   readonly message: MessageViewModel;

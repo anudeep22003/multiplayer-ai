@@ -23,8 +23,8 @@ import type {
   SocketConnectionStatus,
   ThreadSocketGateway,
   ThreadSocketHandlers,
-} from "./contracts";
-import { RoomPage } from "./RoomPage";
+} from "../contracts";
+import { RoomPage } from "../RoomPage";
 
 export const TEST_SESSION = { userId: "user-1", username: "alice" } as const;
 

@@ -5,7 +5,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
-import type { Message, RoomGateway } from "./contracts";
+import type { Message, RoomGateway } from "../contracts";
 import {
   createFakeSocketGateway,
   makeMessage,
