@@ -4,7 +4,7 @@
 
 import { Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { TriggerAIState } from "./contracts";
+import type { TriggerAIState } from "../contracts";
 
 export interface AskAIBarProps {
   readonly triggerAIState: TriggerAIState;

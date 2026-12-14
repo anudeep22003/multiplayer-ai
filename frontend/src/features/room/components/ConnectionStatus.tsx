@@ -8,7 +8,7 @@
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import type { SocketConnectionStatus } from "./contracts";
+import type { SocketConnectionStatus } from "../contracts";
 
 export interface ConnectionStatusProps {
   readonly status: SocketConnectionStatus;

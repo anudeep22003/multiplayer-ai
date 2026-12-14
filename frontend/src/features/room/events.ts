@@ -13,13 +13,13 @@
 
 import type { QueryClient } from "@tanstack/react-query";
 import type { EventSubscriber } from "@/lib/event-bus";
+import { roomQueryKeys } from "./api";
 import {
   applyStreamChunk,
   markStreamFailed,
   mergeMessageInList,
-  roomQueryKeys,
   upsertStreamingMessage,
-} from "./api";
+} from "./cache";
 import type { Message, RoomEvent } from "./contracts";
 
 export function registerRoomEvents(
