@@ -63,6 +63,8 @@ type config struct {
 }
 
 func main() {
+	internal.InitJSONLogger()
+
 	if err := godotenv.Load(".env.local"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		log.Fatalf("load .env.local: %v", err)
 	}
