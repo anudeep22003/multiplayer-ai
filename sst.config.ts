@@ -21,7 +21,7 @@ export default $config({
     const wsTicketSecret = new sst.Secret("WsTicketSecret");
     const supabaseUrl = new sst.Secret("SupabaseUrl");
     const supabaseAnonKey = new sst.Secret("SupabaseAnonKey");
-    const aiModel = "gpt-5-mini";
+    const aiModel = "gpt-6-luna";
 
     // Ephemeral Websocker Connection Registry
     const connectionsTable = new sst.aws.Dynamo("wsConnections", {

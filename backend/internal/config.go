@@ -50,7 +50,7 @@ type JWTAuthConfig struct {
 
 // AIModelConfig holds the canonical AI model name shared by binaries that create or run AI jobs.
 type AIModelConfig struct {
-	AIModel string `env:"AI_MODEL" envDefault:"gpt-5-mini"`
+	AIModel string `env:"AI_MODEL,notEmpty"`
 }
 
 // AIWorkerConfig holds LLM provider selection, credentials, and generation guardrails for cmd/worker.
