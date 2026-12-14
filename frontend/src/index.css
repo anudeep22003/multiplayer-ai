@@ -95,3 +95,48 @@
     @apply bg-background text-foreground font-sans antialiased;
   }
 }
+
+@keyframes starfield-drift {
+  from {
+    transform: translate3d(-50%, 0%, 0);
+  }
+  to {
+    transform: translate3d(0%, -50%, 0);
+  }
+}
+
+@keyframes starfield-blink {
+  0%,
+  84%,
+  100% {
+    transform: scale(1, 1);
+    opacity: 1;
+  }
+  89% {
+    transform: scale(1.2, 0.12);
+    opacity: 0.45;
+  }
+  94% {
+    transform: scale(1.08, 1.12);
+    opacity: 1;
+  }
+}
+
+.animate-starfield-drift {
+  animation: starfield-drift var(--drift-duration, 42s) linear infinite;
+  will-change: transform;
+}
+
+.animate-starfield-blink {
+  animation: starfield-blink var(--blink-duration, 6s) ease-in-out
+    var(--blink-delay, 0s) infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-starfield-drift,
+  .animate-starfield-blink {
+    animation: none;
+  }
+}

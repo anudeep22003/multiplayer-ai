@@ -17,6 +17,7 @@ import type { JoinGateway } from "@/features/join/contracts";
 import type { LobbyGateway } from "@/features/lobby/contracts";
 import { CompleteProfileForm } from "@/features/login/CompleteProfileForm";
 import { GoogleSignInCard } from "@/features/login/GoogleSignInCard";
+import { StarfieldBackground } from "@/features/login/StarfieldBackground";
 import { useAuthSession } from "@/features/login/useAuthSession";
 import { RoomPage } from "@/features/room/RoomPage";
 
@@ -115,9 +116,11 @@ export function App({
     const error = state.status === "unauthenticated" ? state.error : undefined;
 
     return (
-      <main className="grid min-h-svh place-items-center bg-muted/40 p-5 md:p-8">
-        <div className="grid w-full max-w-4xl grid-cols-1 items-center gap-8 md:grid-cols-[1.2fr_1fr]">
-          <section className="space-y-6">
+      <main className="relative grid min-h-svh place-items-center overflow-hidden bg-muted/40 p-5 md:p-8">
+        <StarfieldBackground />
+
+        <div className="relative z-10 grid w-full max-w-4xl grid-cols-1 items-center gap-6 md:grid-cols-[1.2fr_1fr] md:gap-8">
+          <section className="space-y-6 rounded-xl border bg-card/90 p-6 text-card-foreground shadow-xs backdrop-blur-[2px] md:p-7">
             <div className="space-y-2">
               <h1 className="text-3xl font-semibold tracking-tight">
                 Multiplayer AI
@@ -130,7 +133,7 @@ export function App({
             <AppGuideContent />
           </section>
 
-          <section className="order-first w-full rounded-xl border bg-card p-7 text-card-foreground shadow-xs md:order-last">
+          <section className="order-first w-full rounded-xl border bg-card/95 p-7 text-card-foreground shadow-xs backdrop-blur-[2px] md:order-last">
             <GoogleSignInCard
               loading={state.status === "signingIn"}
               error={error}
