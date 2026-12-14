@@ -22,6 +22,11 @@ export default $config({
     const supabaseUrl = new sst.Secret("SupabaseUrl");
     const supabaseAnonKey = new sst.Secret("SupabaseAnonKey");
     const aiModel = "gpt-6-luna";
+    // Retain CloudWatch logs for 30 days ("1 month" in SST) and parse Go JSON slog natively.
+    const lambdaLogging = {
+      retention: "1 month",
+      format: "json",
+    } as const;
 
     // Ephemeral Websocker Connection Registry
     const connectionsTable = new sst.aws.Dynamo("wsConnections", {
@@ -47,6 +52,7 @@ export default $config({
       architecture: "arm64",
       handler: "./backend/cmd/ws/main.go",
       timeout: "29 seconds",
+      logging: lambdaLogging,
       environment: {
         DATABASE_URL: databaseUrl.value,
         CONNECTIONS_TABLE: connectionsTable.name,
@@ -91,6 +97,7 @@ export default $config({
         architecture: "arm64",
         handler: "./backend/cmd/worker/main.go",
         timeout: "2 minutes",
+        logging: lambdaLogging,
         environment: {
           DATABASE_URL: databaseUrl.value,
           CONNECTIONS_TABLE: connectionsTable.name,
@@ -124,6 +131,7 @@ export default $config({
       architecture: "arm64",
       handler: "./backend/cmd/api/main.go",
       timeout: "29 seconds",
+      logging: lambdaLogging,
       environment: {
         DATABASE_URL: databaseUrl.value,
         CONNECTIONS_TABLE: connectionsTable.name,
