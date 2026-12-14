@@ -119,11 +119,26 @@ func (p *OpenAIProvider) Stream(ctx context.Context, history []HistoryMessage) (
 		}
 
 		if err := stream.Err(); err != nil {
-			errCh <- fmt.Errorf("openai stream: %w", err)
+			errCh <- formatOpenAIStreamError(err)
 		}
 	}()
 
 	return tokensCh, errCh
+}
+
+func formatOpenAIStreamError(err error) error {
+	var apiErr *openai.Error
+	if errors.As(err, &apiErr) {
+		return fmt.Errorf(
+			"openai stream (status=%d type=%q code=%q message=%q): %w",
+			apiErr.StatusCode,
+			apiErr.Type,
+			apiErr.Code,
+			apiErr.Message,
+			err,
+		)
+	}
+	return fmt.Errorf("openai stream: %w", err)
 }
 
 func (p *OpenAIProvider) buildResponsesParams(history []HistoryMessage) responses.ResponseNewParams {
