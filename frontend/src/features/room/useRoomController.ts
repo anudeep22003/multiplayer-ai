@@ -13,7 +13,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { useAppEventBus } from "@/app/AppRuntimeContext";
 import type { ThreadId, UserId } from "@/domain/thread";
-import { reconcileFetchedMessages, roomApi, roomQueryKeys } from "./api";
+import { roomApi, roomQueryKeys } from "./api";
+import { reconcileFetchedMessages } from "./cache";
 import type {
   Message,
   RoomController,
