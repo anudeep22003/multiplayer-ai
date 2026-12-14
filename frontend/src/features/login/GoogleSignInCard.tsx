@@ -14,11 +14,11 @@ export function GoogleSignInCard({
   return (
     <div className="space-y-6">
       <div className="space-y-2">
-        <h1 className="text-2xl font-semibold tracking-tight">
+        <h2 className="text-xl font-semibold tracking-tight">
           Sign in to Multiplayer AI
-        </h1>
+        </h2>
         <p className="text-sm text-muted-foreground">
-          Collaborate in shared AI chat threads with your team.
+          Collaborate in shared AI chat threads with your friends.
         </p>
       </div>
 

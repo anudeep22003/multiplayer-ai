@@ -7,6 +7,7 @@ import {
   useNavigate,
 } from "react-router";
 import type { ProfileGateway } from "@/api/profile";
+import { AppGuideContent } from "@/app/AppGuideContent";
 import { useAppEventBus } from "@/app/AppRuntimeContext";
 import { AppShell } from "@/app/AppShell";
 import { WorkspaceEmptyPane } from "@/app/WorkspaceEmptyPane";
@@ -114,14 +115,29 @@ export function App({
     const error = state.status === "unauthenticated" ? state.error : undefined;
 
     return (
-      <main className="grid min-h-svh place-items-center bg-muted/40 p-5">
-        <section className="w-full max-w-sm rounded-xl border bg-card p-7 text-card-foreground shadow-xs">
-          <GoogleSignInCard
-            loading={state.status === "signingIn"}
-            error={error}
-            onSignInWithGoogle={handleStartGoogleSignIn}
-          />
-        </section>
+      <main className="grid min-h-svh place-items-center bg-muted/40 p-5 md:p-8">
+        <div className="grid w-full max-w-4xl grid-cols-1 items-center gap-8 md:grid-cols-[1.2fr_1fr]">
+          <section className="space-y-6">
+            <div className="space-y-2">
+              <h1 className="text-3xl font-semibold tracking-tight">
+                Multiplayer AI
+              </h1>
+              <p className="text-base text-muted-foreground">
+                Shared AI chat rooms with your friends.
+              </p>
+            </div>
+
+            <AppGuideContent />
+          </section>
+
+          <section className="order-first w-full rounded-xl border bg-card p-7 text-card-foreground shadow-xs md:order-last">
+            <GoogleSignInCard
+              loading={state.status === "signingIn"}
+              error={error}
+              onSignInWithGoogle={handleStartGoogleSignIn}
+            />
+          </section>
+        </div>
       </main>
     );
   }

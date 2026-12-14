@@ -20,6 +20,7 @@ import { useJoinController } from "@/features/join/useJoinController";
 import type { LobbyGateway } from "@/features/lobby/contracts";
 import { Sidebar } from "@/features/lobby/Sidebar";
 import { useLobbyController } from "@/features/lobby/useLobbyController";
+import { AboutDialog } from "./AboutDialog";
 import { WorkspaceHeader } from "./WorkspaceHeader";
 
 export interface WorkspaceOutletContext {
@@ -42,6 +43,7 @@ export function AppShell({
   writeClipboard,
 }: AppShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
 
   const lobby = useLobbyController(session.userId, {
     gateway: lobbyGateway,
@@ -98,6 +100,7 @@ export function AppShell({
           activeThread={lobby.activeThread}
           onOpenMobileNav={() => setMobileNavOpen(true)}
           onOpenJoin={join.open}
+          onOpenAbout={() => setAboutOpen(true)}
           writeClipboard={writeClipboard}
         />
 
@@ -107,6 +110,7 @@ export function AppShell({
       </div>
 
       <JoinModal controller={join} />
+      <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} />
     </div>
   );
 }
