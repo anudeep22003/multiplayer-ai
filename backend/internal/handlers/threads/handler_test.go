@@ -1,10 +1,12 @@
 package threads
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1242,4 +1244,140 @@ func TestIssueWSTicket(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestInternalServerErrorsEmitStructuredLogs(t *testing.T) {
+	const (
+		userID        = "a035565a-896f-4fdf-9b5a-185e78fb0128"
+		threadID      = "b035565a-896f-4fdf-9b5a-185e78fb0128"
+		secretToken   = "secret-invite-token-xyz"
+		internalCause = "postgres connection reset by peer"
+	)
+
+	boom := errors.New(internalCause)
+	svc := &stubService{
+		createThreadFn: func(context.Context, string, string) (db.Thread, error) {
+			return db.Thread{}, boom
+		},
+		listThreadsFn: func(context.Context, string) ([]db.Thread, error) {
+			return nil, boom
+		},
+		joinThreadFn: func(context.Context, string, string) (db.Thread, error) {
+			return db.Thread{}, boom
+		},
+		listMessagesFn: func(context.Context, string, string) ([]threadssvc.Message, error) {
+			return nil, boom
+		},
+		createMessageFn: func(context.Context, string, string, string) (threadssvc.Message, error) {
+			return threadssvc.Message{}, boom
+		},
+		triggerAIFn: func(context.Context, string, string) (threadssvc.Message, error) {
+			return threadssvc.Message{}, boom
+		},
+		issueWSTicketFn: func(context.Context, string, string) (ws.IssuedTicket, error) {
+			return ws.IssuedTicket{}, boom
+		},
+	}
+
+	tests := []struct {
+		name           string
+		method         string
+		target         string
+		body           string
+		wantLogMsg     string
+		wantThreadAttr bool
+	}{
+		{
+			name:       "createThread",
+			method:     http.MethodPost,
+			target:     "/",
+			body:       `{"title":"Demo"}`,
+			wantLogMsg: "create thread failed",
+		},
+		{
+			name:       "listThreads",
+			method:     http.MethodGet,
+			target:     "/",
+			wantLogMsg: "list threads failed",
+		},
+		{
+			name:       "joinThread",
+			method:     http.MethodPost,
+			target:     "/join",
+			body:       `{"inviteToken":"` + secretToken + `"}`,
+			wantLogMsg: "join thread failed",
+		},
+		{
+			name:           "listMessages",
+			method:         http.MethodGet,
+			target:         "/" + threadID + "/messages",
+			wantLogMsg:     "list messages failed",
+			wantThreadAttr: true,
+		},
+		{
+			name:           "createMessage",
+			method:         http.MethodPost,
+			target:         "/" + threadID + "/messages",
+			body:           `{"content":"hello"}`,
+			wantLogMsg:     "create message failed",
+			wantThreadAttr: true,
+		},
+		{
+			name:           "triggerAI",
+			method:         http.MethodPost,
+			target:         "/" + threadID + "/ai",
+			wantLogMsg:     "trigger ai failed",
+			wantThreadAttr: true,
+		},
+		{
+			name:           "issueWSTicket",
+			method:         http.MethodPost,
+			target:         "/" + threadID + "/ws-ticket",
+			wantLogMsg:     "issue websocket ticket failed",
+			wantThreadAttr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			req := withUser(httptest.NewRequest(tc.method, tc.target, strings.NewReader(tc.body)), userID)
+			rec := httptest.NewRecorder()
+			NewMux(svc).ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+			}
+			if strings.Contains(rec.Body.String(), internalCause) {
+				t.Fatalf("response body leaked internal error: %q", rec.Body.String())
+			}
+
+			var entry map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+				t.Fatalf("expected JSON error log, got %q: %v", buf.String(), err)
+			}
+			if entry["level"] != "ERROR" {
+				t.Errorf("level = %v, want ERROR", entry["level"])
+			}
+			if entry["msg"] != tc.wantLogMsg {
+				t.Errorf("msg = %v, want %q", entry["msg"], tc.wantLogMsg)
+			}
+			if entry["error"] != internalCause {
+				t.Errorf("error = %v, want %q", entry["error"], internalCause)
+			}
+			if entry["userId"] != userID {
+				t.Errorf("userId = %v, want %q", entry["userId"], userID)
+			}
+			if tc.wantThreadAttr && entry["threadId"] != threadID {
+				t.Errorf("threadId = %v, want %q", entry["threadId"], threadID)
+			}
+			if strings.Contains(buf.String(), secretToken) {
+				t.Errorf("log entry leaked invite token: %s", buf.String())
+			}
+		})
+	}
 }
