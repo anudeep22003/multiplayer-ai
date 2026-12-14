@@ -35,7 +35,7 @@ func NewHandler(deps HandlerDeps) http.Handler {
 		WithAIModel(deps.AIModel).
 		WithTicketSigner(deps.TicketSigner)
 
-	return handlers.Assemble(
+	return handlers.RecoverPanics(handlers.Assemble(
 		handlers.RouteGroup{
 			Prefix:  "",
 			Handler: health.NewMux(deps.Pool),
@@ -51,5 +51,5 @@ func NewHandler(deps HandlerDeps) http.Handler {
 				handlers.ResolveUser(profileStore),
 			)(threadshandler.NewMux(threadSvc)),
 		},
-	)
+	))
 }
