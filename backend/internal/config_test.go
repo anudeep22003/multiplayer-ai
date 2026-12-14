@@ -100,7 +100,7 @@ func TestLoadConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("AIModelConfig and AIWorkerConfig load defaults and overrides", func(t *testing.T) {
+	t.Run("AIModelConfig and AIWorkerConfig require AI_MODEL and load defaults and overrides", func(t *testing.T) {
 		t.Setenv("AI_MODEL", "")
 		t.Setenv("AI_PROVIDER", "")
 		t.Setenv("OPENAI_API_KEY", "")
@@ -108,19 +108,28 @@ func TestLoadConfig(t *testing.T) {
 		t.Setenv("AI_MAX_OUTPUT_TOKENS", "")
 		t.Setenv("AI_STREAM_TIMEOUT", "")
 
+		if _, err := LoadConfig[AIModelConfig](); err == nil {
+			t.Fatal("expected error when AI_MODEL is empty, got nil")
+		}
+		if _, err := LoadConfig[AIWorkerConfig](); err == nil {
+			t.Fatal("expected error when AI_MODEL is empty for AIWorkerConfig, got nil")
+		}
+
+		t.Setenv("AI_MODEL", "gpt-6-luna")
+
 		modelCfg, err := LoadConfig[AIModelConfig]()
 		if err != nil {
 			t.Fatalf("LoadConfig[AIModelConfig]() unexpected error: %v", err)
 		}
-		if modelCfg.AIModel != "gpt-5-mini" {
-			t.Errorf("AIModel = %q, want %q", modelCfg.AIModel, "gpt-5-mini")
+		if modelCfg.AIModel != "gpt-6-luna" {
+			t.Errorf("AIModel = %q, want %q", modelCfg.AIModel, "gpt-6-luna")
 		}
 
 		workerCfg, err := LoadConfig[AIWorkerConfig]()
 		if err != nil {
 			t.Fatalf("LoadConfig[AIWorkerConfig]() unexpected error: %v", err)
 		}
-		if workerCfg.AIModel != "gpt-5-mini" ||
+		if workerCfg.AIModel != "gpt-6-luna" ||
 			workerCfg.AIProvider != "openai" ||
 			workerCfg.OpenAIAPIKey != "" ||
 			workerCfg.OpenAIBaseURL != "" ||
@@ -129,7 +138,7 @@ func TestLoadConfig(t *testing.T) {
 			t.Errorf("unexpected default AIWorkerConfig: %+v", workerCfg)
 		}
 
-		t.Setenv("AI_MODEL", "gpt-5")
+		t.Setenv("AI_MODEL", "gpt-6-luna-alt")
 		t.Setenv("AI_PROVIDER", "mock")
 		t.Setenv("OPENAI_API_KEY", "sk-test")
 		t.Setenv("OPENAI_BASE_URL", "https://proxy.example.com/v1")
@@ -140,7 +149,7 @@ func TestLoadConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("LoadConfig[AIWorkerConfig]() override error: %v", err)
 		}
-		if overrideCfg.AIModel != "gpt-5" ||
+		if overrideCfg.AIModel != "gpt-6-luna-alt" ||
 			overrideCfg.AIProvider != "mock" ||
 			overrideCfg.OpenAIAPIKey != "sk-test" ||
 			overrideCfg.OpenAIBaseURL != "https://proxy.example.com/v1" ||

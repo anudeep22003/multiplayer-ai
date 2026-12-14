@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openai/openai-go/v3"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -275,29 +278,74 @@ func TestOpenAIProvider_Stream(t *testing.T) {
 		}
 	})
 
-	t.Run("non-2xx HTTP status propagates error", func(t *testing.T) {
+	t.Run("non-2xx HTTP status propagates structured API error details", func(t *testing.T) {
 		t.Parallel()
 
-		client := &http.Client{
-			Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
-				return &http.Response{
-					StatusCode: http.StatusUnauthorized,
-					Header:     http.Header{"Content-Type": []string{"application/json"}},
-					Body:       io.NopCloser(bytes.NewBufferString(`{"error":{"message":"invalid api key","type":"invalid_request_error"}}`)),
-				}, nil
-			}),
+		cases := []struct {
+			name        string
+			statusCode  int
+			body        string
+			wantSubstrs []string
+		}{
+			{
+				name:       "401 invalid api key",
+				statusCode: http.StatusUnauthorized,
+				body:       `{"error":{"message":"invalid api key","type":"invalid_request_error","code":"invalid_api_key"}}`,
+				wantSubstrs: []string{
+					"status=401",
+					`type="invalid_request_error"`,
+					`code="invalid_api_key"`,
+					`message="invalid api key"`,
+				},
+			},
+			{
+				name:       "404 model not found",
+				statusCode: http.StatusNotFound,
+				body:       `{"error":{"message":"The model does not exist","type":"invalid_request_error","code":"model_not_found"}}`,
+				wantSubstrs: []string{
+					"status=404",
+					`type="invalid_request_error"`,
+					`code="model_not_found"`,
+					`message="The model does not exist"`,
+				},
+			},
 		}
 
-		provider, _ := NewOpenAIProvider(OpenAIConfig{
-			APIKey:     "sk-bad",
-			Model:      "gpt-5-mini",
-			BaseURL:    "https://openai.example.test/v1",
-			HTTPClient: client,
-		})
-		tokensCh, errCh := provider.Stream(context.Background(), []HistoryMessage{{Role: "user", Content: "hi"}})
-		_, err := collectStream(t, tokensCh, errCh)
-		if err == nil || !strings.Contains(err.Error(), "401") {
-			t.Fatalf("expected 401 error, got %v", err)
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				client := &http.Client{
+					Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+						return &http.Response{
+							StatusCode: tc.statusCode,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(bytes.NewBufferString(tc.body)),
+						}, nil
+					}),
+				}
+
+				provider, _ := NewOpenAIProvider(OpenAIConfig{
+					APIKey:     "sk-bad",
+					Model:      "gpt-5-mini",
+					BaseURL:    "https://openai.example.test/v1",
+					HTTPClient: client,
+				})
+				tokensCh, errCh := provider.Stream(context.Background(), []HistoryMessage{{Role: "user", Content: "hi"}})
+				_, err := collectStream(t, tokensCh, errCh)
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				for _, want := range tc.wantSubstrs {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q missing %q", err.Error(), want)
+					}
+				}
+				var apiErr *openai.Error
+				if !errors.As(err, &apiErr) || apiErr.StatusCode != tc.statusCode {
+					t.Errorf("errors.As(*openai.Error) = (%v, %+v), want status %d", apiErr != nil, apiErr, tc.statusCode)
+				}
+			})
 		}
 	})
 
