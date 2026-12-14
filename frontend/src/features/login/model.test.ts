@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type AuthState, authSessionReducer } from "./useAuthSession";
+import { type AuthState, authSessionReducer } from "./model";
 
 describe("authSessionReducer", () => {
   it("transitions from bootstrapping to unauthenticated, needsProfile, or authenticated", () => {

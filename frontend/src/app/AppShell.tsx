@@ -12,6 +12,7 @@
 import { X } from "lucide-react";
 import { useState } from "react";
 import { Outlet } from "react-router";
+import type { Session } from "@/auth/contracts";
 import { Button } from "@/components/ui/button";
 import type { JoinGateway } from "@/features/join/contracts";
 import { JoinModal } from "@/features/join/JoinModal";
@@ -19,7 +20,6 @@ import { useJoinController } from "@/features/join/useJoinController";
 import type { LobbyGateway } from "@/features/lobby/contracts";
 import { Sidebar } from "@/features/lobby/Sidebar";
 import { useLobbyController } from "@/features/lobby/useLobbyController";
-import type { Session } from "@/features/login/session";
 import { WorkspaceHeader } from "./WorkspaceHeader";
 
 export interface WorkspaceOutletContext {
