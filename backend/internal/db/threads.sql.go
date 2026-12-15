@@ -159,3 +159,40 @@ func (q *Queries) ListThreadsByUser(ctx context.Context, userID string) ([]ListT
 	}
 	return items, nil
 }
+
+const updateThreadTitle = `-- name: UpdateThreadTitle :one
+UPDATE threads
+SET title = $2
+WHERE id = $1
+RETURNING id, title, invite_token, created_by, ai_status, created_at, updated_at
+`
+
+type UpdateThreadTitleParams struct {
+	ID    string
+	Title string
+}
+
+type UpdateThreadTitleRow struct {
+	ID          string
+	Title       string
+	InviteToken string
+	CreatedBy   string
+	AiStatus    string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+func (q *Queries) UpdateThreadTitle(ctx context.Context, arg UpdateThreadTitleParams) (UpdateThreadTitleRow, error) {
+	row := q.db.QueryRow(ctx, updateThreadTitle, arg.ID, arg.Title)
+	var i UpdateThreadTitleRow
+	err := row.Scan(
+		&i.ID,
+		&i.Title,
+		&i.InviteToken,
+		&i.CreatedBy,
+		&i.AiStatus,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}

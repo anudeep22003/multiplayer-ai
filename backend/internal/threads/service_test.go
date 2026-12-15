@@ -36,6 +36,7 @@ type stubStore struct {
 	listUserThreadsFn   func(ctx context.Context, userID string) ([]db.Thread, error)
 	joinThreadByTokenFn func(ctx context.Context, inviteToken, userID string) (db.Thread, error)
 	isParticipantFn     func(ctx context.Context, threadID, userID string) (bool, error)
+	updateThreadTitleFn func(ctx context.Context, threadID, title string) (db.Thread, error)
 	listMessagesFn      func(ctx context.Context, threadID string) ([]Message, error)
 	createMessageFn     func(ctx context.Context, threadID, senderID, content string) (Message, error)
 	acquireAILockFn     func(ctx context.Context, threadID, model string, staleAfter time.Duration) (Message, error)
@@ -56,6 +57,10 @@ func (s *stubStore) JoinThreadByToken(ctx context.Context, inviteToken, userID s
 
 func (s *stubStore) IsParticipant(ctx context.Context, threadID, userID string) (bool, error) {
 	return s.isParticipantFn(ctx, threadID, userID)
+}
+
+func (s *stubStore) UpdateThreadTitle(ctx context.Context, threadID, title string) (db.Thread, error) {
+	return s.updateThreadTitleFn(ctx, threadID, title)
 }
 
 func (s *stubStore) ListMessages(ctx context.Context, threadID string) ([]Message, error) {
@@ -590,6 +595,121 @@ func TestServiceIssueWSTicket(t *testing.T) {
 		}
 		if got.Token != want.Token || !got.ExpiresAt.Equal(want.ExpiresAt) {
 			t.Fatalf("IssueWSTicket() = %+v, want %+v", got, want)
+		}
+	})
+}
+
+func TestServiceRenameThread(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+
+	t.Run("trims title, updates thread, and broadcasts thread_updated", func(t *testing.T) {
+		var gotThreadID, gotTitle string
+		broadcaster := &spyBroadcaster{}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			updateThreadTitleFn: func(_ context.Context, threadID, title string) (db.Thread, error) {
+				gotThreadID, gotTitle = threadID, title
+				return db.Thread{
+					ID:          threadID,
+					Title:       title,
+					InviteToken: "tok-1",
+					CreatedBy:   "owner-1",
+					AiStatus:    AIStatusIdle,
+					CreatedAt:   now.Add(-time.Hour),
+					UpdatedAt:   now,
+				}, nil
+			},
+		}
+
+		svc := NewService(store, broadcaster, ai.NewNoopEnqueuer())
+		updated, err := svc.RenameThread(context.Background(), "thread-1", "participant-2", "  Renamed Chat  ")
+		if err != nil {
+			t.Fatalf("RenameThread() error = %v", err)
+		}
+		if gotThreadID != "thread-1" || gotTitle != "Renamed Chat" || updated.Title != "Renamed Chat" {
+			t.Fatalf("got (%q, %q, %q), want (thread-1, Renamed Chat, Renamed Chat)", gotThreadID, gotTitle, updated.Title)
+		}
+		if len(broadcaster.calls) != 1 {
+			t.Fatalf("broadcast calls = %d, want 1", len(broadcaster.calls))
+		}
+		if broadcaster.calls[0].threadID != "thread-1" {
+			t.Fatalf("broadcast threadID = %q, want thread-1", broadcaster.calls[0].threadID)
+		}
+		var evt threadUpdatedEvent
+		if err := json.Unmarshal(broadcaster.calls[0].payload, &evt); err != nil {
+			t.Fatalf("unmarshal broadcast payload: %v", err)
+		}
+		if evt.Type != eventTypeThreadUpdated || evt.ThreadID != "thread-1" || evt.Title != "Renamed Chat" {
+			t.Fatalf("broadcast event = %+v, want thread_updated for thread-1/Renamed Chat", evt)
+		}
+	})
+
+	t.Run("rejects non-participant with ErrForbidden", func(t *testing.T) {
+		updateCalled := false
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return false, nil
+			},
+			updateThreadTitleFn: func(context.Context, string, string) (db.Thread, error) {
+				updateCalled = true
+				return db.Thread{}, nil
+			},
+		}
+
+		svc := NewService(store, &spyBroadcaster{}, ai.NewNoopEnqueuer())
+		if _, err := svc.RenameThread(context.Background(), "thread-1", "stranger", "New Title"); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("RenameThread() error = %v, want ErrForbidden", err)
+		}
+		if updateCalled {
+			t.Fatal("UpdateThreadTitle should not be called for non-participant")
+		}
+	})
+
+	t.Run("rejects empty and over-limit titles with ErrInvalidInput", func(t *testing.T) {
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+		}
+		svc := NewService(store, &spyBroadcaster{}, ai.NewNoopEnqueuer())
+
+		cases := []string{
+			"",
+			"   \t\n  ",
+			strings.Repeat("a", MaxThreadTitleLength+1),
+			strings.Repeat("é", MaxThreadTitleLength+1),
+		}
+		for _, title := range cases {
+			if _, err := svc.RenameThread(context.Background(), "thread-1", "user-1", title); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("RenameThread(%q) error = %v, want ErrInvalidInput", title, err)
+			}
+		}
+	})
+
+	t.Run("accepts exact max UTF-8 rune length and tolerates broadcast failure", func(t *testing.T) {
+		exactMax := strings.Repeat("é", MaxThreadTitleLength)
+		broadcaster := &spyBroadcaster{err: errors.New("ws unavailable")}
+		store := &stubStore{
+			isParticipantFn: func(context.Context, string, string) (bool, error) {
+				return true, nil
+			},
+			updateThreadTitleFn: func(_ context.Context, threadID, title string) (db.Thread, error) {
+				return db.Thread{ID: threadID, Title: title}, nil
+			},
+		}
+
+		svc := NewService(store, broadcaster, ai.NewNoopEnqueuer())
+		got, err := svc.RenameThread(context.Background(), "thread-1", "user-1", exactMax)
+		if err != nil {
+			t.Fatalf("RenameThread() error = %v, want nil", err)
+		}
+		if got.Title != exactMax {
+			t.Fatalf("title len = %d, want %d", len(got.Title), len(exactMax))
+		}
+		if len(broadcaster.calls) != 1 {
+			t.Fatalf("broadcast calls = %d, want 1", len(broadcaster.calls))
 		}
 	})
 }
