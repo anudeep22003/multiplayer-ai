@@ -8,12 +8,13 @@
 
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useParams } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { ApiError } from "@/api/client";
 import { AppRuntimeProvider } from "@/app/AppRuntimeContext";
 import { AppShell } from "@/app/AppShell";
 import { createAppRuntime } from "@/app/runtime";
+import { SIDEBAR_STORAGE_KEY } from "@/app/useSidebarPreference";
 import { WorkspaceEmptyPane } from "@/app/WorkspaceEmptyPane";
 import type { Thread } from "@/domain/thread";
 import { ThemeProvider } from "@/features/theme/theme-provider";
@@ -78,6 +79,13 @@ function renderLobbyApp(
 }
 
 describe("Lobby Sidebar (browser)", () => {
+  beforeEach(() => {
+    window.localStorage.removeItem(SIDEBAR_STORAGE_KEY);
+  });
+
+  afterEach(() => {
+    window.localStorage.removeItem(SIDEBAR_STORAGE_KEY);
+  });
   it("renders loading state then lists threads returned by LobbyGateway", async () => {
     let resolveThreads!: (threads: ReadonlyArray<Thread>) => void;
     const deferred = new Promise<ReadonlyArray<Thread>>((resolve) => {
@@ -248,5 +256,51 @@ describe("Lobby Sidebar (browser)", () => {
     await expect
       .element(screen.getByText("Active thread route: t-2"))
       .toBeVisible();
+  });
+
+  it("hides and shows the desktop sidebar via the header toggle and persists preference", async () => {
+    const gateway: LobbyGateway = {
+      listThreads: vi
+        .fn()
+        .mockResolvedValue([makeThread({ id: "t-1", title: "Alpha" })]),
+      createThread: vi.fn(),
+    };
+
+    const firstMount = await renderLobbyApp(gateway);
+
+    await expect
+      .element(firstMount.getByRole("complementary", { name: "Threads lobby" }))
+      .toBeVisible();
+
+    const hideButton = firstMount.getByRole("button", { name: "Hide sidebar" });
+    await expect.element(hideButton).toHaveAttribute("aria-expanded", "true");
+    await hideButton.click();
+
+    await expect
+      .element(firstMount.getByRole("complementary", { name: "Threads lobby" }))
+      .not.toBeInTheDocument();
+    expect(window.localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe("false");
+
+    const showButton = firstMount.getByRole("button", { name: "Show sidebar" });
+    await expect.element(showButton).toHaveAttribute("aria-expanded", "false");
+
+    await firstMount.unmount();
+
+    // Remounting reads the persisted hidden state from localStorage.
+    const secondMount = await renderLobbyApp(gateway);
+    await expect
+      .element(
+        secondMount.getByRole("complementary", { name: "Threads lobby" }),
+      )
+      .not.toBeInTheDocument();
+
+    await secondMount.getByRole("button", { name: "Show sidebar" }).click();
+
+    await expect
+      .element(
+        secondMount.getByRole("complementary", { name: "Threads lobby" }),
+      )
+      .toBeVisible();
+    expect(window.localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe("true");
   });
 });
