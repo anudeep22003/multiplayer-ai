@@ -5,12 +5,12 @@
  * stays decoupled from TanStack Query, Axios, and react-router.
  */
 
-import { LogOut, MessageSquare, RefreshCw } from "lucide-react";
+import { LogOut, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ModeToggle } from "@/features/theme/mode-toggle";
-import { cn } from "@/lib/utils";
 import { CreateThreadForm } from "./CreateThreadForm";
 import type { LobbyController } from "./contracts";
+import { ThreadListItem } from "./ThreadListItem";
 
 export interface SidebarProps {
   readonly controller: LobbyController;
@@ -61,24 +61,12 @@ export function Sidebar({ controller, username, onLogout }: SidebarProps) {
     return (
       <ul className="space-y-1">
         {controller.threads.map((thread) => (
-          <li key={thread.id}>
-            <button
-              type="button"
-              // `aria-current="page"` exposes active-route state semantically to
-              // assistive tech and Playwright role/attribute assertions.
-              aria-current={thread.isActive ? "page" : undefined}
-              onClick={() => controller.selectThread(thread.id)}
-              className={cn(
-                "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm transition-colors",
-                thread.isActive
-                  ? "bg-accent font-medium text-accent-foreground"
-                  : "text-foreground/80 hover:bg-accent/60 hover:text-accent-foreground",
-              )}
-            >
-              <MessageSquare className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate">{thread.title}</span>
-            </button>
-          </li>
+          <ThreadListItem
+            key={thread.id}
+            thread={thread}
+            onSelect={controller.selectThread}
+            onRename={controller.openRenameModal}
+          />
         ))}
       </ul>
     );

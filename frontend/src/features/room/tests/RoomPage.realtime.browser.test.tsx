@@ -32,6 +32,7 @@ describe("Thread Room real-time sync (browser)", () => {
       lobbyGateway: {
         listThreads: vi.fn().mockResolvedValue([newerThread, olderThread]),
         createThread: vi.fn(),
+        renameThread: vi.fn(),
       },
       roomGateway: {
         listMessages: vi.fn().mockResolvedValue([]),
@@ -59,7 +60,7 @@ describe("Thread Room real-time sync (browser)", () => {
 
     const sidebarItems = screen
       .getByRole("navigation", { name: "Your threads" })
-      .getByRole("button")
+      .getByRole("listitem")
       .elements();
     expect(sidebarItems[0]?.textContent).toContain("Active Chat");
   });
@@ -157,6 +158,7 @@ describe("Thread Room real-time sync (browser)", () => {
       lobbyGateway: {
         listThreads: vi.fn().mockResolvedValue([newerThread, olderThread]),
         createThread: vi.fn(),
+        renameThread: vi.fn(),
       },
       roomGateway: {
         listMessages: vi.fn().mockResolvedValue([]),

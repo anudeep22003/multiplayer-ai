@@ -44,6 +44,9 @@ function createFakeLobbyGateway(): LobbyGateway {
     createThread: vi.fn(async () => {
       throw new Error("not expected");
     }),
+    renameThread: vi.fn(async () => {
+      throw new Error("not expected");
+    }),
   };
 }
 

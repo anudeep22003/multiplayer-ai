@@ -18,6 +18,7 @@ import type { JoinGateway } from "@/features/join/contracts";
 import { JoinModal } from "@/features/join/JoinModal";
 import { useJoinController } from "@/features/join/useJoinController";
 import type { LobbyGateway } from "@/features/lobby/contracts";
+import { RenameThreadModal } from "@/features/lobby/RenameThreadModal";
 import { Sidebar } from "@/features/lobby/Sidebar";
 import { useLobbyController } from "@/features/lobby/useLobbyController";
 import { AboutDialog } from "./AboutDialog";
@@ -119,6 +120,7 @@ export function AppShell({
       </div>
 
       <JoinModal controller={join} />
+      <RenameThreadModal controller={lobby} />
       <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} />
     </div>
   );

@@ -72,6 +72,9 @@ function createFakeLobbyGateway(): LobbyGateway {
     createThread: vi.fn(async () => {
       throw new Error("not used in auth flow test");
     }),
+    renameThread: vi.fn(async () => {
+      throw new Error("not used in auth flow test");
+    }),
   };
 }
 

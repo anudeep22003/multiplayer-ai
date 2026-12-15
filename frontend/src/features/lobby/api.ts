@@ -3,8 +3,9 @@
  * pure cache projection helpers.
  *
  * Matches backend Go handlers in `backend/internal/handlers/threads/handler.go`:
- * - GET  /threads -> 200 { threads: Thread[] } (ordered by updatedAt DESC)
- * - POST /threads -> 201 Thread                ({ title?: string })
+ * - GET   /threads      -> 200 { threads: Thread[] } (ordered by updatedAt DESC)
+ * - POST  /threads      -> 201 Thread                ({ title?: string })
+ * - PATCH /threads/{id} -> 200 Thread                ({ title: string })
  */
 
 import axios from "axios";
@@ -154,6 +155,18 @@ export const lobbyApi: LobbyGateway = {
       return parseThread(data);
     } catch (cause) {
       throw toApiError(cause, "Could not create thread.");
+    }
+  },
+
+  async renameThread(threadId: ThreadId, title: string): Promise<Thread> {
+    try {
+      const { data } = await api.patch<unknown>(
+        `${THREADS_ROUTE}/${encodeURIComponent(threadId)}`,
+        { title: title.trim() },
+      );
+      return parseThread(data);
+    } catch (cause) {
+      throw toApiError(cause, "Could not rename thread.");
     }
   },
 };
