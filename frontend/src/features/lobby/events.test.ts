@@ -92,4 +92,53 @@ describe("registerLobbyEvents", () => {
 
     dispose();
   });
+
+  it("updates thread title in place without reordering on thread.updated", () => {
+    const queryClient = new QueryClient();
+    const bus = createEventBus<LobbySubscribedEvent>();
+    const newer = makeThread({
+      id: "t-2",
+      title: "Newer",
+      updatedAt: "2026-12-01T10:00:00Z",
+    });
+    const older = makeThread({
+      id: "t-1",
+      title: "Older",
+      updatedAt: "2026-12-01T09:00:00Z",
+    });
+
+    queryClient.setQueryData(lobbyQueryKeys.list("user-1"), [newer, older]);
+    const dispose = registerLobbyEvents(bus, queryClient, () => "user-1");
+
+    bus.emit({
+      type: "thread.updated",
+      threadId: "t-1",
+      title: "Live Renamed",
+    });
+
+    const cached = queryClient.getQueryData<ReadonlyArray<Thread>>(
+      lobbyQueryKeys.list("user-1"),
+    );
+    expect(cached?.map((t) => t.id)).toEqual(["t-2", "t-1"]);
+    expect(cached?.[1].title).toBe("Live Renamed");
+    expect(cached?.[1].updatedAt).toBe("2026-12-01T09:00:00Z");
+
+    dispose();
+    queryClient.clear();
+  });
+
+  it("invalidates the thread list on socket.reconnected so missed renames resync", () => {
+    const queryClient = new QueryClient();
+    const bus = createEventBus<LobbySubscribedEvent>();
+    queryClient.setQueryData(lobbyQueryKeys.list("user-1"), [makeThread()]);
+
+    const dispose = registerLobbyEvents(bus, queryClient, () => "user-1");
+    bus.emit({ type: "socket.reconnected", threadId: "thread-1" });
+
+    const state = queryClient.getQueryState(lobbyQueryKeys.list("user-1"));
+    expect(state?.isInvalidated).toBe(true);
+
+    dispose();
+    queryClient.clear();
+  });
 });

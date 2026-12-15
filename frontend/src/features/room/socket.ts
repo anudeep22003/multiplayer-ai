@@ -91,6 +91,11 @@ export const ServerThreadEventSchema = z.discriminatedUnion("type", [
     messageId: z.string().min(1),
     error: z.string().min(1),
   }),
+  z.object({
+    type: z.literal("thread_updated"),
+    threadId: z.string().min(1),
+    title: z.string().min(1),
+  }),
 ]);
 
 /** Appends `threadId` and short-lived `ticket` safely while preserving path segments like SST's `/$default`. */

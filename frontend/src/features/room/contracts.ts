@@ -62,6 +62,11 @@ export type ServerThreadEvent =
       readonly threadId: ThreadId;
       readonly messageId: MessageId;
       readonly error: string;
+    }
+  | {
+      readonly type: "thread_updated";
+      readonly threadId: ThreadId;
+      readonly title: string;
     };
 
 /**
@@ -97,6 +102,11 @@ export type RoomEvent =
       readonly threadId: ThreadId;
       readonly messageId: MessageId;
       readonly error: string;
+    }
+  | {
+      readonly type: "thread.updated";
+      readonly threadId: ThreadId;
+      readonly title: string;
     }
   | {
       readonly type: "socket.reconnected";

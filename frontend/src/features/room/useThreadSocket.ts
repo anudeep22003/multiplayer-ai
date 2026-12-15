@@ -138,6 +138,13 @@ export function useThreadSocket({
               });
               onAIStreamEventRef.current?.();
               break;
+            case "thread_updated":
+              activeEventBus.emit({
+                type: "thread.updated",
+                threadId: event.threadId,
+                title: event.title,
+              });
+              break;
           }
         },
         onReconnected() {
