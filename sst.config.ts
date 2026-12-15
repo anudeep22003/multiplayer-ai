@@ -21,7 +21,13 @@ export default $config({
     const wsTicketSecret = new sst.Secret("WsTicketSecret");
     const supabaseUrl = new sst.Secret("SupabaseUrl");
     const supabaseAnonKey = new sst.Secret("SupabaseAnonKey");
+    const alertEmail = new sst.Secret("AlertEmail");
     const aiModel = "gpt-6-luna";
+    // Retain CloudWatch logs for 30 days ("1 month" in SST) and parse Go JSON slog natively.
+    const lambdaLogging = {
+      retention: "1 month",
+      format: "json",
+    } as const;
 
     // Ephemeral Websocker Connection Registry
     const connectionsTable = new sst.aws.Dynamo("wsConnections", {
@@ -47,6 +53,7 @@ export default $config({
       architecture: "arm64",
       handler: "./backend/cmd/ws/main.go",
       timeout: "29 seconds",
+      logging: lambdaLogging,
       environment: {
         DATABASE_URL: databaseUrl.value,
         CONNECTIONS_TABLE: connectionsTable.name,
@@ -85,12 +92,13 @@ export default $config({
       },
     });
 
-    aiJobsQueue.subscribe(
+    const aiWorker = aiJobsQueue.subscribe(
       {
         runtime: "go",
         architecture: "arm64",
         handler: "./backend/cmd/worker/main.go",
         timeout: "2 minutes",
+        logging: lambdaLogging,
         environment: {
           DATABASE_URL: databaseUrl.value,
           CONNECTIONS_TABLE: connectionsTable.name,
@@ -124,6 +132,7 @@ export default $config({
       architecture: "arm64",
       handler: "./backend/cmd/api/main.go",
       timeout: "29 seconds",
+      logging: lambdaLogging,
       environment: {
         DATABASE_URL: databaseUrl.value,
         CONNECTIONS_TABLE: connectionsTable.name,
@@ -202,13 +211,130 @@ export default $config({
         VITE_SUPABASE_URL: supabaseUrl.value,
         VITE_SUPABASE_ANON_KEY: supabaseAnonKey.value,
       },
-    })
+    });
+
+    // CloudWatch alarms + SNS email notifications (all within AWS Always Free tier).
+    const alertsTopic = new aws.sns.Topic("AlertsTopic");
+
+    new aws.sns.TopicSubscription("AlertsEmailSubscription", {
+      topic: alertsTopic.arn,
+      protocol: "email",
+      endpoint: alertEmail.value,
+    });
+
+    const customMetricNamespace = `MultiplayerAI/${$app.stage}`;
+    const errorLogFilterPattern = '{ $.level = "ERROR" }';
+
+    const aiWorkerErrorFilter = new aws.cloudwatch.LogMetricFilter(
+      "AiWorkerErrorLogFilter",
+      {
+        logGroupName: $interpolate`/aws/lambda/${aiWorker.nodes.function.name}`,
+        pattern: errorLogFilterPattern,
+        metricTransformation: {
+          name: "AiWorkerErrorLogs",
+          namespace: customMetricNamespace,
+          value: "1",
+        },
+      },
+      { dependsOn: [aiWorker] },
+    );
+
+    const wsHandlerErrorFilter = new aws.cloudwatch.LogMetricFilter(
+      "WsHandlerErrorLogFilter",
+      {
+        logGroupName: $interpolate`/aws/lambda/${wsHandler.nodes.function.name}`,
+        pattern: errorLogFilterPattern,
+        metricTransformation: {
+          name: "WsHandlerErrorLogs",
+          namespace: customMetricNamespace,
+          value: "1",
+        },
+      },
+      { dependsOn: [wsHandler] },
+    );
+
+    const createErrorAlarm = (
+      id: string,
+      args: {
+        name: string;
+        description: string;
+        namespace: string;
+        metricName: string;
+        dimensions?: Record<string, $util.Input<string>>;
+        dependsOn?: $util.Resource[];
+      },
+    ) =>
+      new aws.cloudwatch.MetricAlarm(
+        id,
+        {
+          name: `${$app.name}-${$app.stage}-${args.name}`,
+          alarmDescription: args.description,
+          namespace: args.namespace,
+          metricName: args.metricName,
+          dimensions: args.dimensions,
+          statistic: "Sum",
+          period: 300,
+          evaluationPeriods: 1,
+          datapointsToAlarm: 1,
+          comparisonOperator: "GreaterThanOrEqualToThreshold",
+          threshold: 1,
+          treatMissingData: "notBreaching",
+          alarmActions: [alertsTopic.arn],
+        },
+        args.dependsOn ? { dependsOn: args.dependsOn } : undefined,
+      );
+
+    createErrorAlarm("HttpApi5xxAlarm", {
+      name: "http-api-5xx",
+      description:
+        "HTTP API returned one or more 5xx responses (handled 500s, panics, or ApiHandler Lambda failures).",
+      namespace: "AWS/ApiGateway",
+      metricName: "5xx",
+      dimensions: { ApiId: httpApi.nodes.api.id },
+    });
+
+    createErrorAlarm("AiJobsDlqAlarm", {
+      name: "ai-jobs-dlq",
+      description:
+        "One or more AI jobs landed in AiJobsDlq after exhausting SQS retries.",
+      namespace: "AWS/SQS",
+      metricName: "NumberOfMessagesSent",
+      dimensions: { QueueName: aiJobsDlq.nodes.queue.name },
+    });
+
+    createErrorAlarm("AiWorkerErrorLogAlarm", {
+      name: "ai-worker-error-logs",
+      description:
+        "AiWorker logged one or more ERROR events (OpenAI failures, DB/cleanup errors, or broadcast failures).",
+      namespace: customMetricNamespace,
+      metricName: "AiWorkerErrorLogs",
+      dependsOn: [aiWorkerErrorFilter],
+    });
+
+    createErrorAlarm("WsHandlerErrorLogAlarm", {
+      name: "ws-handler-error-logs",
+      description:
+        "WsHandler logged one or more ERROR events during WebSocket connect/disconnect handling.",
+      namespace: customMetricNamespace,
+      metricName: "WsHandlerErrorLogs",
+      dependsOn: [wsHandlerErrorFilter],
+    });
+
+    createErrorAlarm("WsHandlerLambdaErrorsAlarm", {
+      name: "ws-handler-lambda-errors",
+      description:
+        "WsHandler Lambda failed with an uncaught crash, timeout, or OOM.",
+      namespace: "AWS/Lambda",
+      metricName: "Errors",
+      dimensions: { FunctionName: wsHandler.nodes.function.name },
+    });
 
     return {
       apiUrl: httpApi.url,
       siteUrl: staticSite.url,
       wsUrl: wsApi.url,
       aiQueueUrl: aiJobsQueue.url,
+      alertsTopicArn: alertsTopic.arn,
     };
   },
 });

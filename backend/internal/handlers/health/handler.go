@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -40,6 +41,7 @@ func (h *handler) readyz(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := h.db.Ping(ctx); err != nil {
+		slog.ErrorContext(r.Context(), "readiness db ping failed", "error", err)
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}

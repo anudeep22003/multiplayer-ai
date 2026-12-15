@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -94,6 +95,7 @@ func (h *handler) issueWSTicket(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, threadssvc.ErrWSTicketsUnavailable):
 			http.Error(w, "websocket tickets unavailable", http.StatusServiceUnavailable)
 		default:
+			slog.ErrorContext(r.Context(), "issue websocket ticket failed", "threadId", threadID, "userId", userID, "error", err)
 			http.Error(w, "failed to issue websocket ticket", http.StatusInternalServerError)
 		}
 		return
@@ -132,6 +134,7 @@ func (h *handler) triggerAI(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, threadssvc.ErrAINeedsUserMessage):
 			http.Error(w, "send a message before asking ai", http.StatusBadRequest)
 		default:
+			slog.ErrorContext(r.Context(), "trigger ai failed", "threadId", threadID, "userId", userID, "error", err)
 			http.Error(w, "failed to trigger ai", http.StatusInternalServerError)
 		}
 		return
@@ -173,6 +176,7 @@ func (h *handler) createMessage(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, threadssvc.ErrInvalidInput):
 			http.Error(w, "content cannot be empty", http.StatusBadRequest)
 		default:
+			slog.ErrorContext(r.Context(), "create message failed", "threadId", threadID, "userId", userID, "error", err)
 			http.Error(w, "failed to create message", http.StatusInternalServerError)
 		}
 		return
@@ -204,6 +208,7 @@ func (h *handler) listMessages(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		slog.ErrorContext(r.Context(), "list messages failed", "threadId", threadID, "userId", userID, "error", err)
 		http.Error(w, "failed to list messages", http.StatusInternalServerError)
 		return
 	}
@@ -247,6 +252,7 @@ func (h *handler) joinThread(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, threadssvc.ErrNotFound):
 			http.Error(w, "thread not found", http.StatusNotFound)
 		default:
+			slog.ErrorContext(r.Context(), "join thread failed", "userId", userID, "error", err)
 			http.Error(w, "failed to join thread", http.StatusInternalServerError)
 		}
 		return
@@ -278,6 +284,7 @@ func (h *handler) listThreads(w http.ResponseWriter, r *http.Request) {
 
 	threads, err := h.svc.ListThreads(r.Context(), userID)
 	if err != nil {
+		slog.ErrorContext(r.Context(), "list threads failed", "userId", userID, "error", err)
 		http.Error(w, "failed to list threads", http.StatusInternalServerError)
 		return
 	}
@@ -312,6 +319,7 @@ func (h *handler) createThread(w http.ResponseWriter, r *http.Request) {
 
 	thread, err := h.svc.CreateThread(r.Context(), userID, input.Title)
 	if err != nil {
+		slog.ErrorContext(r.Context(), "create thread failed", "userId", userID, "error", err)
 		http.Error(w, "failed to create thread", http.StatusInternalServerError)
 		return
 	}
