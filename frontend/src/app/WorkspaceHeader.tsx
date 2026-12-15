@@ -5,13 +5,21 @@
  * `Join` + `Share` actions in one consistent row (preventing stacked headers on mobile).
  */
 
-import { CircleHelp, Menu, UserPlus } from "lucide-react";
+import {
+  CircleHelp,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  UserPlus,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ShareButton } from "@/features/join/ShareButton";
 import type { ActiveThreadViewModel } from "@/features/lobby/contracts";
 
 export interface WorkspaceHeaderProps {
   readonly activeThread: ActiveThreadViewModel | null;
+  readonly isDesktopSidebarOpen: boolean;
+  readonly onToggleDesktopSidebar: () => void;
   readonly onOpenMobileNav: () => void;
   readonly onOpenJoin: () => void;
   readonly onOpenAbout: () => void;
@@ -20,11 +28,17 @@ export interface WorkspaceHeaderProps {
 
 export function WorkspaceHeader({
   activeThread,
+  isDesktopSidebarOpen,
+  onToggleDesktopSidebar,
   onOpenMobileNav,
   onOpenJoin,
   onOpenAbout,
   writeClipboard,
 }: WorkspaceHeaderProps) {
+  const desktopToggleLabel = isDesktopSidebarOpen
+    ? "Hide sidebar"
+    : "Show sidebar";
+
   return (
     <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b bg-card px-3 text-card-foreground md:px-4">
       <div className="flex min-w-0 items-center gap-2">
@@ -37,6 +51,23 @@ export function WorkspaceHeader({
           onClick={onOpenMobileNav}
         >
           <Menu className="size-4" />
+        </Button>
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label={desktopToggleLabel}
+          aria-expanded={isDesktopSidebarOpen}
+          title={desktopToggleLabel}
+          className="hidden md:inline-flex"
+          onClick={onToggleDesktopSidebar}
+        >
+          {isDesktopSidebarOpen ? (
+            <PanelLeftClose className="size-4" />
+          ) : (
+            <PanelLeftOpen className="size-4" />
+          )}
         </Button>
 
         <h2 className="truncate text-sm font-semibold tracking-tight">

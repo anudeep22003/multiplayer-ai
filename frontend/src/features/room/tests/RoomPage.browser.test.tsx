@@ -150,6 +150,7 @@ describe("Thread Room (browser)", () => {
       lobbyGateway: {
         listThreads: vi.fn().mockResolvedValue([newerThread, olderThread]),
         createThread: vi.fn(),
+        renameThread: vi.fn(),
       },
       roomGateway: {
         listMessages: vi.fn().mockResolvedValue([]),
@@ -178,7 +179,7 @@ describe("Thread Room (browser)", () => {
     // Confirm EventBus bumped t-1 above t-2 in the Lobby sidebar list.
     const sidebarItems = screen
       .getByRole("navigation", { name: "Your threads" })
-      .getByRole("button")
+      .getByRole("listitem")
       .elements();
     expect(sidebarItems[0]?.textContent).toContain("Older Active Thread");
     expect(sidebarItems[1]?.textContent).toContain("Newer Thread");
@@ -227,6 +228,7 @@ describe("Thread Room (browser)", () => {
             makeThread({ id: "t-2", title: "Second" }),
           ]),
         createThread: vi.fn(),
+        renameThread: vi.fn(),
       },
       roomGateway: { listMessages, createMessage: vi.fn() },
       socketGateway: fakeSocket.gateway,

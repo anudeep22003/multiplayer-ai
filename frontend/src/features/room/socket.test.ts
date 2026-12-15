@@ -109,6 +109,32 @@ describe("room socket", () => {
     expect(parseServerThreadEvent(123)).toBeNull();
   });
 
+  it("parseServerThreadEvent accepts thread_updated frames and rejects empty titles", () => {
+    expect(
+      parseServerThreadEvent(
+        JSON.stringify({
+          type: "thread_updated",
+          threadId: "t-1",
+          title: "Sprint Planning",
+        }),
+      ),
+    ).toEqual({
+      type: "thread_updated",
+      threadId: "t-1",
+      title: "Sprint Planning",
+    });
+
+    expect(
+      parseServerThreadEvent(
+        JSON.stringify({
+          type: "thread_updated",
+          threadId: "t-1",
+          title: "",
+        }),
+      ),
+    ).toBeNull();
+  });
+
   it("parseServerThreadEvent accepts all AI stream frame variants and rejects invalid ones", () => {
     const started = {
       type: "ai_stream_started" as const,

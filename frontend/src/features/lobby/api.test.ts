@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
 import type { Thread } from "@/domain/thread";
-import { bumpThreadActivity, parseThreadList, upsertThreadInList } from "./api";
+import {
+  bumpThreadActivity,
+  parseThreadList,
+  renameThreadInList,
+  upsertThreadInList,
+} from "./api";
 
 function makeThread(overrides: Partial<Thread> = {}): Thread {
   return {
@@ -91,5 +96,32 @@ describe("lobby api", () => {
     expect(bumpThreadActivity(list, "t-unknown", "2026-11-28T12:00:00Z")).toBe(
       list,
     );
+  });
+
+  it("renameThreadInList updates title in place without changing order or updatedAt", () => {
+    const newer = makeThread({
+      id: "t-2",
+      title: "Newer",
+      updatedAt: "2026-11-28T10:00:00Z",
+    });
+    const older = makeThread({
+      id: "t-1",
+      title: "Older",
+      updatedAt: "2026-11-28T09:00:00Z",
+    });
+
+    const renamed = renameThreadInList([newer, older], "t-1", "Renamed Older");
+
+    expect(renamed?.map((t) => t.id)).toEqual(["t-2", "t-1"]);
+    expect(renamed?.[1].title).toBe("Renamed Older");
+    expect(renamed?.[1].updatedAt).toBe("2026-11-28T09:00:00Z");
+  });
+
+  it("renameThreadInList returns cache unchanged when undefined, missing, or title unchanged", () => {
+    const list = [makeThread({ id: "t-1", title: "Same" })];
+
+    expect(renameThreadInList(undefined, "t-1", "New")).toBeUndefined();
+    expect(renameThreadInList(list, "t-unknown", "New")).toBe(list);
+    expect(renameThreadInList(list, "t-1", "Same")).toBe(list);
   });
 });

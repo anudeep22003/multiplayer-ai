@@ -58,6 +58,7 @@ type Store interface {
 	ListUserThreads(ctx context.Context, userID string) ([]db.Thread, error)
 	JoinThreadByToken(ctx context.Context, inviteToken, userID string) (db.Thread, error)
 	IsParticipant(ctx context.Context, threadID, userID string) (bool, error)
+	UpdateThreadTitle(ctx context.Context, threadID, title string) (db.Thread, error)
 	ListMessages(ctx context.Context, threadID string) ([]Message, error)
 	CreateMessageAndTouchThread(ctx context.Context, threadID, senderID, content string) (Message, error)
 	AcquireAILockAndCreateMessage(ctx context.Context, threadID, model string, staleAfter time.Duration) (Message, error)

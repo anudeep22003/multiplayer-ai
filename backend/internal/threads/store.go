@@ -139,6 +139,22 @@ func (s *PostgresStore) IsParticipant(ctx context.Context, threadID, userID stri
 	return ok, nil
 }
 
+// UpdateThreadTitle updates a thread's title without changing updated_at.
+// Returns ErrNotFound if no thread matches threadID.
+func (s *PostgresStore) UpdateThreadTitle(ctx context.Context, threadID, title string) (db.Thread, error) {
+	row, err := s.queries.UpdateThreadTitle(ctx, db.UpdateThreadTitleParams{
+		ID:    threadID,
+		Title: title,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return db.Thread{}, ErrNotFound
+		}
+		return db.Thread{}, fmt.Errorf("update thread title: %w", err)
+	}
+	return threadFromFields(row.ID, row.Title, row.InviteToken, row.CreatedBy, row.AiStatus, row.CreatedAt, row.UpdatedAt), nil
+}
+
 // ListMessages returns all messages in threadID ordered chronologically.
 func (s *PostgresStore) ListMessages(ctx context.Context, threadID string) ([]Message, error) {
 	rows, err := s.queries.ListMessagesByThread(ctx, threadID)

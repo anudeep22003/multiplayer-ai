@@ -32,6 +32,7 @@ describe("Thread Room real-time sync (browser)", () => {
       lobbyGateway: {
         listThreads: vi.fn().mockResolvedValue([newerThread, olderThread]),
         createThread: vi.fn(),
+        renameThread: vi.fn(),
       },
       roomGateway: {
         listMessages: vi.fn().mockResolvedValue([]),
@@ -59,7 +60,7 @@ describe("Thread Room real-time sync (browser)", () => {
 
     const sidebarItems = screen
       .getByRole("navigation", { name: "Your threads" })
-      .getByRole("button")
+      .getByRole("listitem")
       .elements();
     expect(sidebarItems[0]?.textContent).toContain("Active Chat");
   });
@@ -137,5 +138,58 @@ describe("Thread Room real-time sync (browser)", () => {
     } finally {
       focusManager.setFocused(undefined);
     }
+  });
+
+  it("updates sidebar and header titles live on thread_updated without reordering", async () => {
+    const olderThread = makeThread({
+      id: "t-1",
+      title: "Untitled Thread",
+      updatedAt: "2026-12-01T08:00:00Z",
+    });
+    const newerThread = makeThread({
+      id: "t-2",
+      title: "Other Chat",
+      updatedAt: "2026-12-01T10:00:00Z",
+    });
+    const fakeSocket = createFakeSocketGateway(true);
+
+    const screen = await renderRoomApp({
+      initialRoute: "/t/t-1",
+      lobbyGateway: {
+        listThreads: vi.fn().mockResolvedValue([newerThread, olderThread]),
+        createThread: vi.fn(),
+        renameThread: vi.fn(),
+      },
+      roomGateway: {
+        listMessages: vi.fn().mockResolvedValue([]),
+        createMessage: vi.fn(),
+      },
+      socketGateway: fakeSocket.gateway,
+    });
+
+    await expect
+      .element(screen.getByRole("heading", { name: "Untitled Thread" }))
+      .toBeVisible();
+
+    fakeSocket.emitEvent({
+      type: "thread_updated",
+      threadId: "t-1",
+      title: "Q4 Architecture Review",
+    });
+
+    await expect
+      .element(screen.getByRole("heading", { name: "Q4 Architecture Review" }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Q4 Architecture Review" }))
+      .toBeVisible();
+
+    // Order must be preserved (newerThread stays first).
+    const sidebarRows = screen
+      .getByRole("navigation", { name: "Your threads" })
+      .getByRole("listitem")
+      .elements();
+    expect(sidebarRows[0]?.textContent).toContain("Other Chat");
+    expect(sidebarRows[1]?.textContent).toContain("Q4 Architecture Review");
   });
 });

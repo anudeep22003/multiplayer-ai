@@ -18,9 +18,11 @@ import type { JoinGateway } from "@/features/join/contracts";
 import { JoinModal } from "@/features/join/JoinModal";
 import { useJoinController } from "@/features/join/useJoinController";
 import type { LobbyGateway } from "@/features/lobby/contracts";
+import { RenameThreadModal } from "@/features/lobby/RenameThreadModal";
 import { Sidebar } from "@/features/lobby/Sidebar";
 import { useLobbyController } from "@/features/lobby/useLobbyController";
 import { AboutDialog } from "./AboutDialog";
+import { useSidebarPreference } from "./useSidebarPreference";
 import { WorkspaceHeader } from "./WorkspaceHeader";
 
 export interface WorkspaceOutletContext {
@@ -44,6 +46,10 @@ export function AppShell({
 }: AppShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const {
+    isDesktopOpen: isDesktopSidebarOpen,
+    toggleDesktop: toggleDesktopSidebar,
+  } = useSidebarPreference();
 
   const lobby = useLobbyController(session.userId, {
     gateway: lobbyGateway,
@@ -57,14 +63,16 @@ export function AppShell({
 
   return (
     <div className="flex h-svh flex-col bg-background text-foreground md:flex-row">
-      {/* Persistent desktop sidebar */}
-      <div className="hidden h-full md:block">
-        <Sidebar
-          controller={lobby}
-          username={session.username}
-          onLogout={onLogout}
-        />
-      </div>
+      {/* Persistent collapsible desktop sidebar */}
+      {isDesktopSidebarOpen && (
+        <div className="hidden h-full md:block">
+          <Sidebar
+            controller={lobby}
+            username={session.username}
+            onLogout={onLogout}
+          />
+        </div>
+      )}
 
       {/* Conditional mobile drawer — mounted only when open to avoid duplicate landmarks in the DOM. */}
       {mobileNavOpen && (
@@ -98,6 +106,8 @@ export function AppShell({
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <WorkspaceHeader
           activeThread={lobby.activeThread}
+          isDesktopSidebarOpen={isDesktopSidebarOpen}
+          onToggleDesktopSidebar={toggleDesktopSidebar}
           onOpenMobileNav={() => setMobileNavOpen(true)}
           onOpenJoin={join.open}
           onOpenAbout={() => setAboutOpen(true)}
@@ -110,6 +120,7 @@ export function AppShell({
       </div>
 
       <JoinModal controller={join} />
+      <RenameThreadModal controller={lobby} />
       <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} />
     </div>
   );

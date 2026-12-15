@@ -15,6 +15,9 @@ export type UserId = string;
 export type InviteToken = string;
 export type AIStatus = "idle" | "generating";
 
+/** Matches backend `threads.MaxThreadTitleLength`. */
+export const MAX_THREAD_TITLE_LENGTH = 120;
+
 export interface Thread {
   readonly id: ThreadId;
   readonly title: string;

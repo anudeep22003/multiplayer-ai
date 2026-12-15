@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
-import type { AsyncRequestStatus, Thread } from "@/domain/thread";
+import {
+  type AsyncRequestStatus,
+  MAX_THREAD_TITLE_LENGTH,
+  type Thread,
+} from "@/domain/thread";
 import {
   selectCreateThreadState,
   selectLobbyLoadState,
+  selectRenameThreadState,
   selectThreadSummaries,
+  validateThreadTitle,
 } from "./model";
 
 const IDLE_STATUS: AsyncRequestStatus = {
@@ -98,5 +104,61 @@ describe("lobby model selectors", () => {
     });
 
     expect(selectCreateThreadState(IDLE_STATUS)).toEqual({ status: "idle" });
+  });
+
+  it("selectRenameThreadState maps pending, forbidden, invalid_input, and idle statuses", () => {
+    expect(
+      selectRenameThreadState({ isPending: true, isError: false, error: null }),
+    ).toEqual({ status: "renaming" });
+
+    expect(
+      selectRenameThreadState({
+        isPending: false,
+        isError: true,
+        error: new ApiError("forbidden", "403", 403),
+      }),
+    ).toEqual({
+      status: "failed",
+      message: "You don't have permission to modify this thread.",
+    });
+
+    expect(
+      selectRenameThreadState({
+        isPending: false,
+        isError: true,
+        error: new ApiError("invalid_input", "400", 400),
+      }),
+    ).toEqual({
+      status: "failed",
+      message: `Thread title must be between 1 and ${MAX_THREAD_TITLE_LENGTH} characters.`,
+    });
+
+    expect(selectRenameThreadState(IDLE_STATUS)).toEqual({ status: "idle" });
+  });
+
+  it("validateThreadTitle trims valid titles and rejects blank or over-limit titles", () => {
+    expect(validateThreadTitle("  Sprint Planning  ")).toEqual({
+      status: "valid",
+      trimmed: "Sprint Planning",
+    });
+
+    expect(validateThreadTitle("   ")).toEqual({
+      status: "invalid",
+      reason: "empty",
+      message: "Thread title cannot be empty.",
+    });
+
+    expect(validateThreadTitle("a".repeat(MAX_THREAD_TITLE_LENGTH))).toEqual({
+      status: "valid",
+      trimmed: "a".repeat(MAX_THREAD_TITLE_LENGTH),
+    });
+
+    expect(
+      validateThreadTitle("é".repeat(MAX_THREAD_TITLE_LENGTH + 1)),
+    ).toEqual({
+      status: "invalid",
+      reason: "too_long",
+      message: `Thread title must be ${MAX_THREAD_TITLE_LENGTH} characters or fewer.`,
+    });
   });
 });

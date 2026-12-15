@@ -12,7 +12,12 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { Thread, ThreadId, UserId } from "@/domain/thread";
 import type { EventSubscriber } from "@/lib/event-bus";
-import { bumpThreadActivity, lobbyQueryKeys, upsertThreadInList } from "./api";
+import {
+  bumpThreadActivity,
+  lobbyQueryKeys,
+  renameThreadInList,
+  upsertThreadInList,
+} from "./api";
 
 export type LobbyJoinedEvent = {
   readonly type: "thread.joined";
@@ -25,9 +30,22 @@ export type LobbyMessageConfirmedEvent = {
   readonly message: { readonly createdAt: string };
 };
 
+export type LobbyThreadUpdatedEvent = {
+  readonly type: "thread.updated";
+  readonly threadId: ThreadId;
+  readonly title: string;
+};
+
+export type LobbySocketReconnectedEvent = {
+  readonly type: "socket.reconnected";
+  readonly threadId: ThreadId;
+};
+
 export type LobbySubscribedEvent =
   | LobbyJoinedEvent
-  | LobbyMessageConfirmedEvent;
+  | LobbyMessageConfirmedEvent
+  | LobbyThreadUpdatedEvent
+  | LobbySocketReconnectedEvent;
 
 export function registerLobbyEvents(
   eventBus: EventSubscriber<LobbySubscribedEvent>,
@@ -61,8 +79,36 @@ export function registerLobbyEvents(
     },
   );
 
+  const unsubscribeThreadUpdated = eventBus.on(
+    "thread.updated",
+    ({ threadId, title }) => {
+      const userId = getUserId();
+      if (!userId) {
+        return;
+      }
+
+      queryClient.setQueryData<ReadonlyArray<Thread>>(
+        lobbyQueryKeys.list(userId),
+        (existing) => renameThreadInList(existing, threadId, title),
+      );
+    },
+  );
+
+  const unsubscribeReconnected = eventBus.on("socket.reconnected", () => {
+    const userId = getUserId();
+    if (!userId) {
+      return;
+    }
+
+    void queryClient.invalidateQueries({
+      queryKey: lobbyQueryKeys.list(userId),
+    });
+  });
+
   return () => {
     unsubscribeJoined();
     unsubscribeMessage();
+    unsubscribeThreadUpdated();
+    unsubscribeReconnected();
   };
 }

@@ -57,6 +57,7 @@ function renderJoinApp(options: {
   const lobbyGateway: LobbyGateway = options.lobbyGateway ?? {
     listThreads: vi.fn().mockResolvedValue([]),
     createThread: vi.fn(),
+    renameThread: vi.fn(),
   };
 
   const joinGateway: JoinGateway = options.joinGateway ?? {
@@ -205,6 +206,7 @@ describe("Join Modal & Share Button (browser)", () => {
       lobbyGateway: {
         listThreads: vi.fn().mockResolvedValue([thread]),
         createThread: vi.fn(),
+        renameThread: vi.fn(),
       },
       writeClipboard,
     });

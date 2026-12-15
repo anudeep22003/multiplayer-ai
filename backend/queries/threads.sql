@@ -26,3 +26,9 @@ SELECT EXISTS (
     FROM thread_participants
     WHERE thread_id = $1 AND user_id = $2
 ) AS is_participant;
+
+-- name: UpdateThreadTitle :one
+UPDATE threads
+SET title = $2
+WHERE id = $1
+RETURNING id, title, invite_token, created_by, ai_status, created_at, updated_at;

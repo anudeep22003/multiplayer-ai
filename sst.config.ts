@@ -166,7 +166,7 @@ export default $config({
           ? false
           : {
             allowOrigins: ["*"],
-            allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+            allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allowHeaders: ["Content-Type", "Authorization"],
           },
     });
@@ -195,7 +195,7 @@ export default $config({
     httpApi.route("PUT /me", apiHandler.arn, jwtAuth);
     httpApi.route("GET /threads", apiHandler.arn, jwtAuth);
     httpApi.route("POST /threads", apiHandler.arn, jwtAuth);
-    for (const method of ["GET", "POST", "PUT", "DELETE"]) {
+    for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
       httpApi.route(`${method} /threads/{proxy+}`, apiHandler.arn, jwtAuth);
     }
 

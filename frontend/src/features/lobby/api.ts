@@ -3,8 +3,9 @@
  * pure cache projection helpers.
  *
  * Matches backend Go handlers in `backend/internal/handlers/threads/handler.go`:
- * - GET  /threads -> 200 { threads: Thread[] } (ordered by updatedAt DESC)
- * - POST /threads -> 201 Thread                ({ title?: string })
+ * - GET   /threads      -> 200 { threads: Thread[] } (ordered by updatedAt DESC)
+ * - POST  /threads      -> 201 Thread                ({ title?: string })
+ * - PATCH /threads/{id} -> 200 Thread                ({ title: string })
  */
 
 import axios from "axios";
@@ -100,6 +101,32 @@ export function bumpThreadActivity(
   return upsertThreadInList(existing, { ...target, updatedAt });
 }
 
+/**
+ * Pure TanStack Query cache projection: updates `threadId`'s `title` in place
+ * without modifying `updatedAt` or changing the sidebar's sort order.
+ */
+export function renameThreadInList(
+  existing: ReadonlyArray<Thread> | undefined,
+  threadId: ThreadId,
+  title: string,
+): ReadonlyArray<Thread> | undefined {
+  if (!existing) {
+    return existing;
+  }
+
+  let changed = false;
+  const next = existing.map((thread) => {
+    if (thread.id !== threadId || thread.title === title) {
+      return thread;
+    }
+
+    changed = true;
+    return { ...thread, title };
+  });
+
+  return changed ? next : existing;
+}
+
 /** Production HTTP implementation of `LobbyGateway` backed by `src/api/client.ts`. */
 export const lobbyApi: LobbyGateway = {
   async listThreads(abortSignal?: AbortSignal): Promise<ReadonlyArray<Thread>> {
@@ -128,6 +155,18 @@ export const lobbyApi: LobbyGateway = {
       return parseThread(data);
     } catch (cause) {
       throw toApiError(cause, "Could not create thread.");
+    }
+  },
+
+  async renameThread(threadId: ThreadId, title: string): Promise<Thread> {
+    try {
+      const { data } = await api.patch<unknown>(
+        `${THREADS_ROUTE}/${encodeURIComponent(threadId)}`,
+        { title: title.trim() },
+      );
+      return parseThread(data);
+    } catch (cause) {
+      throw toApiError(cause, "Could not rename thread.");
     }
   },
 };

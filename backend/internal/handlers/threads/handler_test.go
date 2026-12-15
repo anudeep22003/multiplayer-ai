@@ -29,6 +29,7 @@ type stubService struct {
 	createThreadFn  func(ctx context.Context, userID, title string) (db.Thread, error)
 	listThreadsFn   func(ctx context.Context, userID string) ([]db.Thread, error)
 	joinThreadFn    func(ctx context.Context, userID, inviteToken string) (db.Thread, error)
+	renameThreadFn  func(ctx context.Context, threadID, userID, title string) (db.Thread, error)
 	listMessagesFn  func(ctx context.Context, threadID, userID string) ([]threadssvc.Message, error)
 	createMessageFn func(ctx context.Context, threadID, userID, content string) (threadssvc.Message, error)
 	triggerAIFn     func(ctx context.Context, threadID, userID string) (threadssvc.Message, error)
@@ -45,6 +46,10 @@ func (s *stubService) ListThreads(ctx context.Context, userID string) ([]db.Thre
 
 func (s *stubService) JoinThread(ctx context.Context, userID, inviteToken string) (db.Thread, error) {
 	return s.joinThreadFn(ctx, userID, inviteToken)
+}
+
+func (s *stubService) RenameThread(ctx context.Context, threadID, userID, title string) (db.Thread, error) {
+	return s.renameThreadFn(ctx, threadID, userID, title)
 }
 
 func (s *stubService) ListMessages(ctx context.Context, threadID, userID string) ([]threadssvc.Message, error) {
@@ -1265,6 +1270,9 @@ func TestInternalServerErrorsEmitStructuredLogs(t *testing.T) {
 		joinThreadFn: func(context.Context, string, string) (db.Thread, error) {
 			return db.Thread{}, boom
 		},
+		renameThreadFn: func(context.Context, string, string, string) (db.Thread, error) {
+			return db.Thread{}, boom
+		},
 		listMessagesFn: func(context.Context, string, string) ([]threadssvc.Message, error) {
 			return nil, boom
 		},
@@ -1306,6 +1314,14 @@ func TestInternalServerErrorsEmitStructuredLogs(t *testing.T) {
 			target:     "/join",
 			body:       `{"inviteToken":"` + secretToken + `"}`,
 			wantLogMsg: "join thread failed",
+		},
+		{
+			name:           "renameThread",
+			method:         http.MethodPatch,
+			target:         "/" + threadID,
+			body:           `{"title":"Renamed"}`,
+			wantLogMsg:     "rename thread failed",
+			wantThreadAttr: true,
 		},
 		{
 			name:           "listMessages",
@@ -1379,5 +1395,222 @@ func TestInternalServerErrorsEmitStructuredLogs(t *testing.T) {
 				t.Errorf("log entry leaked invite token: %s", buf.String())
 			}
 		})
+	}
+}
+
+func TestRenameThread(t *testing.T) {
+	const (
+		userID   = "a035565a-896f-4fdf-9b5a-185e78fb0128"
+		threadID = "b035565a-896f-4fdf-9b5a-185e78fb0128"
+	)
+
+	t.Run("renames thread and returns 200 with thread response", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		var gotThreadID, gotUserID, gotTitle string
+		svc := &stubService{
+			renameThreadFn: func(_ context.Context, tid, uid, title string) (db.Thread, error) {
+				gotThreadID, gotUserID, gotTitle = tid, uid, title
+				return db.Thread{
+					ID:          tid,
+					Title:       "Renamed Room",
+					InviteToken: "tok-abc",
+					CreatedBy:   uid,
+					AiStatus:    threadssvc.AIStatusIdle,
+					CreatedAt:   now.Add(-time.Hour),
+					UpdatedAt:   now,
+				}, nil
+			},
+		}
+
+		req := withUser(
+			httptest.NewRequest(http.MethodPatch, "/"+threadID, strings.NewReader(`{"title":"Renamed Room"}`)),
+			userID,
+		)
+		rec := httptest.NewRecorder()
+		NewMux(svc).ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+		}
+		if gotThreadID != threadID || gotUserID != userID || gotTitle != "Renamed Room" {
+			t.Fatalf("RenameThread called with (%q, %q, %q)", gotThreadID, gotUserID, gotTitle)
+		}
+
+		var got threadResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if got.ID != threadID || got.Title != "Renamed Room" || got.InviteToken != "tok-abc" {
+			t.Fatalf("unexpected response: %+v", got)
+		}
+	})
+
+	tests := []struct {
+		name       string
+		withAuth   bool
+		path       string
+		body       string
+		svcErr     error
+		wantStatus int
+	}{
+		{
+			name:       "unauthorized when user missing from context",
+			withAuth:   false,
+			path:       "/" + threadID,
+			body:       `{"title":"Renamed"}`,
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name:       "bad request on invalid thread uuid",
+			withAuth:   true,
+			path:       "/not-a-uuid",
+			body:       `{"title":"Renamed"}`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "bad request on invalid JSON",
+			withAuth:   true,
+			path:       "/" + threadID,
+			body:       `{invalid`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "bad request on trailing JSON data",
+			withAuth:   true,
+			path:       "/" + threadID,
+			body:       `{"title":"A"}{"extra":1}`,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "bad request on ErrInvalidInput",
+			withAuth:   true,
+			path:       "/" + threadID,
+			body:       `{"title":"   "}`,
+			svcErr:     threadssvc.ErrInvalidInput,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "forbidden on ErrForbidden",
+			withAuth:   true,
+			path:       "/" + threadID,
+			body:       `{"title":"Renamed"}`,
+			svcErr:     threadssvc.ErrForbidden,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "not found on ErrNotFound",
+			withAuth:   true,
+			path:       "/" + threadID,
+			body:       `{"title":"Renamed"}`,
+			svcErr:     threadssvc.ErrNotFound,
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "internal error on unexpected service failure",
+			withAuth:   true,
+			path:       "/" + threadID,
+			body:       `{"title":"Renamed"}`,
+			svcErr:     errors.New("db down"),
+			wantStatus: http.StatusInternalServerError,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &stubService{
+				renameThreadFn: func(context.Context, string, string, string) (db.Thread, error) {
+					return db.Thread{}, tc.svcErr
+				},
+			}
+			req := httptest.NewRequest(http.MethodPatch, tc.path, strings.NewReader(tc.body))
+			if tc.withAuth {
+				req = withUser(req, userID)
+			}
+			rec := httptest.NewRecorder()
+			NewMux(svc).ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestRenameThreadIntegration(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+
+	cfg := internal.DBConfig{DatabaseURL: dsn, DBMaxConns: 2, DBConnectTimeout: 5 * time.Second}
+	pool, err := postgres.NewPool(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	queries := db.New(pool)
+	owner, err := queries.CreateUser(t.Context(), fmt.Sprintf("test_rename_owner_%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	participant, err := queries.CreateUser(t.Context(), fmt.Sprintf("test_rename_member_%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsider, err := queries.CreateUser(t.Context(), fmt.Sprintf("test_rename_outsider_%d", time.Now().UnixNano()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM users WHERE id IN ($1, $2, $3)", owner.ID, participant.ID, outsider.ID)
+	})
+
+	store := threadssvc.NewPostgresStore(pool, queries)
+	svc := threadssvc.NewService(store, ws.NewNoopBroadcaster(), ai.NewNoopEnqueuer())
+
+	thread, err := svc.CreateThread(t.Context(), owner.ID, "Original Title")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM threads WHERE id = $1", thread.ID)
+	})
+	if _, err := svc.JoinThread(t.Context(), participant.ID, thread.InviteToken); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := handlers.Assemble(handlers.RouteGroup{
+		Prefix:  "/threads",
+		Handler: testAuthMiddleware(NewMux(svc)),
+	})
+
+	// Outsider is rejected with 403.
+	outsiderReq := httptest.NewRequest(http.MethodPatch, "/threads/"+thread.ID, strings.NewReader(`{"title":"Hacked"}`))
+	outsiderReq.Header.Set(testUserHeader, outsider.ID)
+	outsiderRec := httptest.NewRecorder()
+	mux.ServeHTTP(outsiderRec, outsiderReq)
+	if outsiderRec.Code != http.StatusForbidden {
+		t.Fatalf("outsider status = %d, want 403", outsiderRec.Code)
+	}
+
+	// Non-creator participant can rename, preserving updated_at.
+	renameReq := httptest.NewRequest(http.MethodPatch, "/threads/"+thread.ID, strings.NewReader(`{"title":"  Sprint Retro  "}`))
+	renameReq.Header.Set(testUserHeader, participant.ID)
+	renameRec := httptest.NewRecorder()
+	mux.ServeHTTP(renameRec, renameReq)
+	if renameRec.Code != http.StatusOK {
+		t.Fatalf("participant status = %d, want 200: %s", renameRec.Code, renameRec.Body.String())
+	}
+
+	var got threadResponse
+	if err := json.Unmarshal(renameRec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "Sprint Retro" {
+		t.Fatalf("title = %q, want Sprint Retro", got.Title)
+	}
+	if !got.UpdatedAt.Equal(thread.UpdatedAt) {
+		t.Fatalf("updatedAt changed from %v to %v, want preserved", thread.UpdatedAt, got.UpdatedAt)
 	}
 }

@@ -114,6 +114,7 @@ export function renderRoomApp(options: {
   const lobbyGateway: LobbyGateway = options.lobbyGateway ?? {
     listThreads: vi.fn().mockResolvedValue([makeThread()]),
     createThread: vi.fn(),
+    renameThread: vi.fn(),
   };
 
   const socketGateway =

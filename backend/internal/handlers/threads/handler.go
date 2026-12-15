@@ -22,6 +22,7 @@ type Service interface {
 	CreateThread(ctx context.Context, userID, title string) (db.Thread, error)
 	ListThreads(ctx context.Context, userID string) ([]db.Thread, error)
 	JoinThread(ctx context.Context, userID, inviteToken string) (db.Thread, error)
+	RenameThread(ctx context.Context, threadID, userID, title string) (db.Thread, error)
 	ListMessages(ctx context.Context, threadID, userID string) ([]threadssvc.Message, error)
 	CreateMessage(ctx context.Context, threadID, userID, content string) (threadssvc.Message, error)
 	TriggerAI(ctx context.Context, threadID, userID string) (threadssvc.Message, error)
@@ -58,6 +59,11 @@ func toThreadResponse(t db.Thread) threadResponse {
 	}
 }
 
+const (
+	errMsgInvalidTitle       = "title must be between 1 and 120 characters"
+	errMsgRenameThreadFailed = "failed to rename thread"
+)
+
 // NewMux constructs the HTTP handler for the /threads route group.
 func NewMux(svc Service) *http.ServeMux {
 	h := &handler{svc: svc}
@@ -66,12 +72,53 @@ func NewMux(svc Service) *http.ServeMux {
 	mux.HandleFunc("POST /{$}", h.createThread)
 	mux.HandleFunc("GET /{$}", h.listThreads)
 	mux.HandleFunc("POST /join", h.joinThread)
+	mux.HandleFunc("PATCH /{id}", h.renameThread)
 	mux.HandleFunc("GET /{id}/messages", h.listMessages)
 	mux.HandleFunc("POST /{id}/messages", h.createMessage)
 	mux.HandleFunc("POST /{id}/ai", h.triggerAI)
 	mux.HandleFunc("POST /{id}/ws-ticket", h.issueWSTicket)
 
 	return mux
+}
+
+func (h *handler) renameThread(w http.ResponseWriter, r *http.Request) {
+	userID, ok := handlers.UserIDFromContext(r.Context())
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	threadID := r.PathValue("id")
+	if !isValidUUID(threadID) {
+		http.Error(w, "invalid thread id", http.StatusBadRequest)
+		return
+	}
+
+	var input struct {
+		Title string `json:"title"`
+	}
+	if err := decodeJSON(r.Body, &input); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	thread, err := h.svc.RenameThread(r.Context(), threadID, userID, input.Title)
+	if err != nil {
+		switch {
+		case errors.Is(err, threadssvc.ErrForbidden):
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case errors.Is(err, threadssvc.ErrNotFound):
+			http.Error(w, "thread not found", http.StatusNotFound)
+		case errors.Is(err, threadssvc.ErrInvalidInput):
+			http.Error(w, errMsgInvalidTitle, http.StatusBadRequest)
+		default:
+			slog.ErrorContext(r.Context(), "rename thread failed", "threadId", threadID, "userId", userID, "error", err)
+			http.Error(w, errMsgRenameThreadFailed, http.StatusInternalServerError)
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toThreadResponse(thread))
 }
 
 func (h *handler) issueWSTicket(w http.ResponseWriter, r *http.Request) {
