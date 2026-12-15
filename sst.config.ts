@@ -228,7 +228,9 @@ export default $config({
     const aiWorkerErrorFilter = new aws.cloudwatch.LogMetricFilter(
       "AiWorkerErrorLogFilter",
       {
-        logGroupName: $interpolate`/aws/lambda/${aiWorker.nodes.function.name}`,
+        logGroupName: aiWorker.nodes.function.apply(
+          (fn) => fn.nodes.function.loggingConfig.logGroup,
+        ),
         pattern: errorLogFilterPattern,
         metricTransformation: {
           name: "AiWorkerErrorLogs",
@@ -242,7 +244,7 @@ export default $config({
     const wsHandlerErrorFilter = new aws.cloudwatch.LogMetricFilter(
       "WsHandlerErrorLogFilter",
       {
-        logGroupName: $interpolate`/aws/lambda/${wsHandler.nodes.function.name}`,
+        logGroupName: wsHandler.nodes.function.loggingConfig.logGroup,
         pattern: errorLogFilterPattern,
         metricTransformation: {
           name: "WsHandlerErrorLogs",
